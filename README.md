@@ -69,22 +69,29 @@ fn main() -> i32 {
 | Command | What it does |
 | --- | --- |
 | `fang check FILE` | Check syntax, types, ownership, and borrowing. |
-| `fang build FILE` | Emit a native executable or an ELF object with `--emit=obj`. |
+| `fang build FILE` | Build an executable, object, static library, or Linux x86-64 shared library. Use `-g` for DWARF line tables. |
 | `fang run FILE` | Build and run a hosted program. |
-| `fang test FILE` | Run tests in separate processes. Property tests support seeded inputs and single-case replay. |
+| `fang test FILE` | Run tests in separate processes. Use `--summary=json` for totals. Property tests support seeded inputs and single-case replay. |
 | `fang fmt FILE` | Format source. Use `--check` to check formatting. |
+| `fang version` | Print the compiler version. |
 
 Use `--json` for structured diagnostics. [Command reference](SPEC.md#112-compiler-commands-and-acceptance-checks) · [Property testing and replay](SPEC.md#202-deterministic-property-tests)
+
+`fang build --emit=staticlib answer.fang` produces `libanswer.a` using `llvm-ar`. Define the symbols consumers can link with `extern "C" fn` and pass the archive to the final link with `--link-object libanswer.a`. [Static library example](SPEC.md#21-v3-static-libraries)
+
+`fang build --emit=sharedlib answer.fang` produces `libanswer.so` for Linux x86-64. [Shared libraries](SPEC.md#24-v6-shared-libraries)
+
+The [Fang kernel example](examples/kernel/README.md) runs a serial shell in a QEMU window or terminal using the freestanding compiler profile.
 
 ## Target support
 
 | Target | Output |
 | --- | --- |
-| Linux x86-64 | Hosted and freestanding ELF, with System V C interoperability. |
-| Linux AArch64 | Freestanding ELF objects and static executables, with a scalar C ABI subset. |
-| Linux RISC-V 64 | Freestanding ELF objects and static executables for RV64GC with LP64D, with a scalar C ABI subset. |
+| Linux x86-64 | Hosted and freestanding ELF executables, objects, and static libraries. Hosted builds also support shared libraries. |
+| Linux AArch64 | Freestanding ELF executables, objects, and static libraries, with a scalar C ABI subset. |
+| Linux RISC-V 64 | Freestanding ELF executables, objects, and static libraries for RV64GC with LP64D, with a scalar C ABI subset. |
 
-The v2 bootstrap passed **109 tests and 16 specification examples** in both debug and release. AArch64 and RISC-V passed cross-compilation, static linking, and bounded instruction checks. Full QEMU runtime verification is still open. [Cross-target build options](SPEC.md#201-freestanding-cross-targets) · [Verification record](PROGRESSION.md)
+The freestanding AArch64 and RISC-V fixtures link Fang code from objects and archives and run under QEMU. [Cross-target build options](SPEC.md#201-freestanding-cross-targets) · [Verification record](PROGRESSION.md)
 
 ## Project wiki
 

@@ -1,0 +1,123 @@
+use core.utf8
+
+extern "C" fn port_read(port: u16) -> u8
+extern "C" fn port_write(port: u16, byte: u8)
+extern "C" fn kernel_halt()
+
+fn serial_init() {
+    unsafe {
+        port_write(1017, 0)
+        port_write(1019, 128)
+        port_write(1016, 1)
+        port_write(1017, 0)
+        port_write(1019, 3)
+        port_write(1018, 199)
+        port_write(1020, 11)
+    }
+}
+
+fn put(byte: u8) {
+    unsafe {
+        while port_read(1021) & 32 == 0 {}
+        port_write(1016, byte)
+    }
+}
+
+fn get() -> u8 {
+    unsafe {
+        while port_read(1021) & 1 == 0 {}
+        return port_read(1016)
+    }
+}
+
+fn print(text: str) {
+    var index: usize = 0
+    while index < len(text) {
+        let byte = utf8.byte_at(text, index)
+        if byte == 10 { put(13) }
+        put(byte)
+        index += 1
+    }
+}
+
+fn read_line(mut input: [u8], mut after_cr: bool) -> usize {
+    var length: usize = 0
+    while true {
+        let byte = get()
+        let skip_lf = after_cr && byte == 10
+        after_cr = byte == 13
+        if skip_lf { continue }
+        if byte == 13 || byte == 10 {
+            print("\n")
+            return length
+        }
+        if byte == 8 || byte == 127 {
+            if length != 0 {
+                length -= 1
+                print("\u{8} \u{8}")
+            }
+        } else if byte >= 32 && byte <= 126 && length < len(input) {
+            input[length] = byte
+            length += 1
+            put(byte)
+        }
+    }
+}
+
+fn prefix(input: [u8], length: usize, command: str) -> bool {
+    if len(command) > length { return false }
+    var index: usize = 0
+    while index < len(command) {
+        if input[index] != utf8.byte_at(command, index) { return false }
+        index += 1
+    }
+    return true
+}
+
+fn equals(input: [u8], length: usize, command: str) -> bool {
+    return length == len(command) && prefix(input, length, command)
+}
+
+fn execute(input: [u8], length: usize) {
+    if length == 0 { return }
+    if equals(input, length, "help") {
+        print("help  version  echo TEXT  clear  halt\n")
+    } else if equals(input, length, "version") {
+        print("Fang kernel\nx86-64\nKanan Majidzada\n")
+    } else if equals(input, length, "echo") || prefix(input, length, "echo ") {
+        var index: usize = 5
+        while index < length {
+            put(input[index])
+            index += 1
+        }
+        print("\n")
+    } else if equals(input, length, "clear") {
+        print("\u{1b}[2J\u{1b}[H")
+    } else if equals(input, length, "halt") {
+        print("Halting.\n")
+        unsafe {
+            // The QEMU launcher installs isa-debug-exit at this port.
+            port_write(244, 16)
+            kernel_halt()
+        }
+    } else {
+        print("Unknown command. Try help.\n")
+    }
+}
+
+extern "C" fn kernel_main() {
+    serial_init()
+    print("Fang kernel\nType help for commands.\n\n")
+    var input: [u8, 64] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    var after_cr = false
+    while true {
+        print("fang> ")
+        let length = read_line(mut slice(input), mut after_cr)
+        execute(slice(input), length)
+    }
+}

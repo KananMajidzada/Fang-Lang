@@ -139,15 +139,60 @@ impl<'source, 'ast> Lowerer<'source, 'ast> {
         }
     }
 
-    pub(super) fn write_stdout(
+    pub(super) fn string_byte(
         &mut self,
         arguments: &'ast [Argument],
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        let [text, offset] = arguments else {
+        let [text, index] = arguments else {
             return Err(Diagnostic::source(
                 "FNG0019",
-                "stdout write takes a string and an offset",
+                "string byte access takes two arguments",
+                span,
+            ));
+        };
+        let checkpoint = self.loan_roots.len();
+        let base = self
+            .argument(
+                text,
+                Parameter {
+                    name: span,
+                    ty: Type::Str,
+                    mode: BorrowMode::Shared,
+                },
+            )?
+            .expect("str argument has a descriptor");
+        let index_value = self.expression(&index.value, Some(Type::USIZE))?;
+        self.require_type(index_value, Type::USIZE, index.span)?;
+        let element = Type::Integer(IntegerType::U8);
+        let result = self.temporary();
+        self.emit(Instruction::Index {
+            result,
+            base,
+            length: None,
+            element,
+            index: index_value,
+        });
+        let value = self.compute(
+            element,
+            Operation::Load(Place::Projection {
+                index: result,
+                ty: element,
+            }),
+        );
+        self.release_loans(checkpoint);
+        Ok(value)
+    }
+
+    pub(super) fn write_text(
+        &mut self,
+        arguments: &'ast [Argument],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let [descriptor, text, offset] = arguments else {
+            return Err(Diagnostic::source(
+                "FNG0019",
+                "text write takes a descriptor, a string, and an offset",
                 span,
             ));
         };
@@ -157,10 +202,13 @@ impl<'source, 'ast> Lowerer<'source, 'ast> {
         {
             return Err(Diagnostic::source(
                 "FNG0020",
-                "stdout write takes shared arguments",
+                "text write takes shared arguments",
                 span,
             ));
         }
+        let result_ty = Type::Integer(IntegerType::I64);
+        let descriptor_value = self.expression(&descriptor.value, Some(result_ty))?;
+        self.require_type(descriptor_value, result_ty, descriptor.span)?;
         let checkpoint = self.loan_roots.len();
         let view = self
             .argument(
@@ -176,8 +224,9 @@ impl<'source, 'ast> Lowerer<'source, 'ast> {
         self.require_type(offset_value, Type::USIZE, offset.span)?;
         self.release_loans(checkpoint);
         Ok(self.compute(
-            Type::Integer(IntegerType::I64),
-            Operation::WriteStdout {
+            result_ty,
+            Operation::WriteText {
+                descriptor: descriptor_value,
                 view,
                 offset: offset_value,
             },

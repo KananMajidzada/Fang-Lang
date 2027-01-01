@@ -29,6 +29,7 @@ opaque!(
 pub const RETURN_STATUS: c_uint = 2;
 pub const CODEGEN_DEFAULT: c_uint = 2;
 pub const RELOC_STATIC: c_uint = 1;
+pub const RELOC_PIC: c_uint = 2;
 pub const CODE_MODEL_DEFAULT: c_uint = 0;
 pub const OBJECT_FILE: c_uint = 1;
 

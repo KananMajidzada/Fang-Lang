@@ -2,18 +2,27 @@ pub enum OutputError {
     WriteFailed(i64)
 }
 
-pub fn print(text: str) -> () ! OutputError {
+fn write_text(descriptor: i64, text: str) -> () ! OutputError {
     let size = len(text)
     var offset: usize = 0
     while offset < size {
-        let written = __fang_stdout(text, offset)
+        let written = __fang_text_write(descriptor, text, offset)
         if written <= 0 { return err(OutputError.WriteFailed(written)) }
         offset += written as usize
     }
     return ok(())
 }
 
+pub fn print(text: str) -> () ! OutputError { return write_text(1, text) }
+
 pub fn println(text: str) -> () ! OutputError {
     print(text)?
     return print("\n")
+}
+
+pub fn eprint(text: str) -> () ! OutputError { return write_text(2, text) }
+
+pub fn eprintln(text: str) -> () ! OutputError {
+    eprint(text)?
+    return eprint("\n")
 }

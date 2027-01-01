@@ -205,9 +205,11 @@ impl Sources {
                 ),
                 "core.math" => ("core/math.fang", include_str!("../library/core/math.fang")),
                 "core.mem" => ("core/mem.fang", include_str!("../library/core/mem.fang")),
+                "core.utf8" => ("core/utf8.fang", include_str!("../library/core/utf8.fang")),
                 "std.alloc" => ("std/alloc.fang", include_str!("../library/std/alloc.fang")),
                 "std.time" => ("std/time.fang", include_str!("../library/std/time.fang")),
                 "std.io" => ("std/io.fang", include_str!("../library/std/io.fang")),
+                "std.fs" => ("std/fs.fang", include_str!("../library/std/fs.fang")),
                 _ => {
                     return Err(self.import_error(
                         stack,

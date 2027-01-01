@@ -47,6 +47,20 @@ drop buffer: Buffer {
 
 pub fn length(buffer: Buffer) -> usize { return buffer.size }
 
+pub fn resize(mut buffer: Buffer, allocator: Allocator, size: usize) -> () ! BufferError {
+    if size == buffer.size { return ok(()) }
+    let next = new(allocator, size)?
+    var index: usize = 0
+    unsafe {
+        while index < buffer.size && index < size {
+            * offset_ptr(next.storage, index) = * offset_ptr(buffer.storage, index)
+            index += 1
+        }
+    }
+    buffer = move next
+    return ok(())
+}
+
 pub fn get(buffer: Buffer, index: usize) -> u8 ! BufferError {
     if index >= buffer.size { return err(BufferError.OutOfBounds) }
     unsafe { return ok(* offset_ptr(buffer.storage, index)) }

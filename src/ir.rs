@@ -340,6 +340,10 @@ pub enum Operation {
         count: Value,
     },
     MapMemory(Value),
+    FileSyscall {
+        number: u8,
+        arguments: [Value; 3],
+    },
     MonotonicClock(Place),
     UnmapMemory {
         pointer: Value,
@@ -366,7 +370,8 @@ pub enum Operation {
     },
     String(String),
     ViewLength(Place),
-    WriteStdout {
+    WriteText {
+        descriptor: Value,
         view: Place,
         offset: Value,
     },
@@ -471,6 +476,8 @@ pub enum Terminator {
 pub struct BasicBlock {
     pub instructions: Vec<Instruction>,
     pub terminator: Terminator,
+    pub instruction_spans: Vec<Option<Span>>,
+    pub terminator_span: Option<Span>,
 }
 
 /// Block zero is the entry. Slots belong to the function, and temporaries

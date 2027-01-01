@@ -4,18 +4,18 @@
 
 | Area | Status |
 | --- | --- |
-| Development phase | DONE — V2 acceptance completed for the hosted Linux x86-64 and freestanding cross-compilation profiles. |
-| Current compiler capabilities | DONE — `fang check`, `fang build`, `fang run`, `fang test`, and `fang fmt`. The compiler emits native ELF executables and objects through LLVM. |
-| Completed and verified | DONE — V1 conformance, shared stored borrows across native calls, seeded property testing and replay, bitwise integers and byte encoding, and AArch64 and RISC-V ELF emission and static linking. |
-| Partially verified | AArch64 and RISC-V ELF link and bounded instruction checks pass. Standard QEMU runtime acceptance requires both user-mode runners. [Cross-target scope](SPEC.md#201-freestanding-cross-targets) |
-| Unimplemented features | TODO — Exclusive stored borrows, indirect holder producers, richer lifetime analysis, broader hosted platform support, and expanded library surfaces. [Deferred features](SPEC.md#16-explicitly-deferred-features) |
-| Active tasks | BLOCKED — Standard cross-target runtime acceptance. The remaining v0–v2 acceptance checks passed. |
-| Blocked tasks | BLOCKED — User-mode QEMU runners for AArch64 and RISC-V are unavailable locally and package host DNS failed. The shipping bootstrap uses the verified local LLVM C API. Git status and history are unavailable in this workspace. |
-| Deferred work | DEFERRED — Exclusive stored borrows, multiple named origins on a holder result, hosted AArch64 and RISC-V, bare-metal execution, and self-hosting. |
+| Development phase | DONE — V0–V6 compiler and library acceptance for the documented Linux profiles. |
+| Current compiler capabilities | DONE — `fang check`, `fang build`, `fang run`, `fang test`, `fang fmt`, and `fang version`. Outputs include ELF executables, objects, static libraries, and Linux x86-64 shared libraries, with optional DWARF line tables. |
+| Completed and verified | DONE — V0–V3 conformance, V4 library extensions, V5 tools, V6 shared linking, and headless QEMU boot and shell execution for the Fang kernel. Freestanding object and archive fixtures pass under QEMU on AArch64 and RISC-V. |
+| Partially verified | The QEMU kernel GUI launcher is present. Headless serial tests pass, and desktop window initialization remains unverified. |
+| Unimplemented features | TODO — Exclusive stored borrows, indirect holder producers, richer lifetime analysis, broader hosted platform support, and shared libraries on other targets. [Deferred features](SPEC.md#16-explicitly-deferred-features) |
+| Active tasks | The verified V3–V6 and kernel update is ready for GitHub publication. |
+| Blocked tasks | BLOCKED — The workspace cannot resolve `github.com`. It is also denied connections to Wayland and X11, so QEMU GTK initialization fails. |
+| Deferred work | DEFERRED — Exclusive stored borrows, multiple named origins, generics, hosted AArch64 and RISC-V, general bare-metal support, and self-hosting. |
 | Known bugs | No outstanding failure reproduced by the current acceptance checks. |
 | Technical debt | The local LLVM C declarations must track the pinned LLVM headers. |
 | Last successful build | DONE — Clean offline debug and release Cargo builds with incremental compilation disabled on 2027-01-01. |
-| Last test results | DONE — 109 passed in each profile, comprising 26 unit and 83 integration tests. Both profiles passed all 16 specification examples. The strict cross-target runtime check reported the missing runner. |
+| Last test results | DONE — 116 passed in each profile, comprising 26 unit and 90 integration tests with QEMU execution required on both cross targets. Both profiles passed the 18 specification examples, the buffer tests, and the x86-64 QEMU kernel smoke test. |
 
 ## Relevant files and modules
 
@@ -27,10 +27,11 @@
 - [src/frontend/types.rs](src/frontend/types.rs) resolves aggregate layout. [src/frontend/sum.rs](src/frontend/sum.rs) checks matches and propagation, and [src/frontend/array.rs](src/frontend/array.rs) checks array and view operations. [src/frontend/callable.rs](src/frontend/callable.rs) checks native function values, and [src/frontend/pointer.rs](src/frontend/pointer.rs) checks raw pointers and foreign calls.
 - [src/frontend/borrow_return.rs](src/frontend/borrow_return.rs) tracks scoped returned loans. [src/frontend/destruction.rs](src/frontend/destruction.rs) and [src/llvm/destruction.rs](src/llvm/destruction.rs) lower drops for named and temporary owners. [src/llvm/c_abi.rs](src/llvm/c_abi.rs) classifies and lowers System V C calls.
 - [src/frontend/stored_borrow.rs](src/frontend/stored_borrow.rs) checks local stored fields and transfers their loans with the holder.
-- The pinned library includes [core.math](library/core/math.fang), [core.bytes](library/core/bytes.fang), [core.mem](library/core/mem.fang), [std.io](library/std/io.fang), [std.alloc](library/std/alloc.fang), and [std.time](library/std/time.fang).
+- The pinned library includes [core.math](library/core/math.fang), [core.bytes](library/core/bytes.fang), [core.mem](library/core/mem.fang), [core.utf8](library/core/utf8.fang), [std.io](library/std/io.fang), [std.fs](library/std/fs.fang), [std.alloc](library/std/alloc.fang), and [std.time](library/std/time.fang).
 - [tests/benchmark.py](tests/benchmark.py) generates and times comparable source checks and hosted builds.
 - [tests/cli.rs](tests/cli.rs) exercises source checking, ELF and execution, diagnostics, and output preservation.
 - [examples/buffer.fang](examples/buffer.fang) demonstrates explicit allocation, checked reads and writes, error propagation, and Fang tests.
+- [examples/kernel](examples/kernel/README.md) contains the Fang serial shell, Multiboot entry, linker script, and QEMU smoke test.
 
 ## Session — 2026-12-30
 
@@ -246,9 +247,70 @@ The v0 baseline binary used for this comparison had SHA-256 `d5c2a922ea8e64c2e66
 - BLOCKED — GitHub could not be resolved from the workspace. The README and logo are part of the local publication snapshot.
 - BLOCKED — The requested push was authorized. A fresh `git ls-remote` for `HEAD` and the remote branches failed DNS resolution. The 43-file snapshot remains staged locally, and the destination history is unverified.
 
+## Session — 2027-01-01 — Prepare the local publication commit
+
+- DONE — Verified that all 43 publication files matched the workspace before updating this record. `cargo fmt --check` and `cargo check --offline --locked --all-targets` passed.
+- BLOCKED — A new GitHub remote probe failed DNS resolution. The workspace root still has no usable Git metadata. Resume publication from the separate snapshot with a verified remote branch and authenticated access.
+
+## Session — 2027-01-01 — Close cross-target runtime acceptance
+
+- DONE — The publishing clone records `fc870a4` as an `update by push` for `origin/main` of `KananMajidzada/Fang-Lang`. The compiler workspace still has no usable Git metadata, and its direct GitHub DNS probe failed.
+- DONE — QEMU 11.2.0 was available at `/usr/bin/qemu-aarch64-static` and `/usr/bin/qemu-riscv64-static`. Set `FANG_QEMU_AARCH64` and `FANG_QEMU_RISCV64` to those paths and `FANG_REQUIRE_CROSS_EXECUTION=1`. `cargo test --offline --locked --release --test cli cross_targets` passed both tests. The statically linked Fang and C fixtures exited 42 on each target.
+- DONE — With the same environment, `cargo fmt --check`, `cargo check --offline --locked --all-targets`, and `cargo clippy --offline --locked --all-targets -- -D warnings` passed. `cargo test --offline --locked --quiet` and `cargo test --offline --locked --release --quiet` each passed 26 unit and 83 integration tests.
+- DONE — Extracted an archive of the publishing clone's `origin/main` into an empty directory and ran `CARGO_INCREMENTAL=0 cargo build --offline --locked --release`. The README program printed `Hello, world!`, both buffer example tests passed, and the release suite passed all 109 tests with QEMU execution required.
+- DONE — Updated the local README, changelog, and FANG-028 verification status. The documentation changes follow the initial GitHub push.
+
+## Session — 2027-01-01 — V3 static libraries
+
+- DONE — Checked workspace status and recent publishing-clone history. Root Git metadata remains unavailable. The publishing clone was clean at `fc870a4`, and V3 changes were reviewed against a local pre-edit snapshot that included the QEMU documentation follow-up.
+- DONE — Specified and implemented `fang build --emit=staticlib` with deterministic indexed ELF archives, internal linkage for Fang-native functions, existing C ABI exports, and atomic replacement of the output. Documented the LLVM archiver requirement and the explicit archive link inputs. [V3 specification](SPEC.md#21-v3-static-libraries)
+- DONE — With a fresh `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL=0`, and QEMU 11.2.0 explicitly required for both cross targets, ran `cargo fmt --check`, `cargo check --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, and `cargo build --offline --locked` with and without `--release`. Both test profiles passed 26 unit and 85 integration tests using `cargo test --offline --locked --quiet` with and without `--release`.
+- DONE — Verified byte-identical archives across output paths, independent library symbol isolation, Fang and C consumers, and preservation of artifacts after invalid source and archiver failures. The AArch64 and RISC-V archive-backed programs linked Fang and C objects and exited 42 under QEMU. Both profiles passed all 18 specification examples, both README programs, and both buffer example tests. The rebuilt workspace release compiler matched the clean release binary byte-for-byte.
+- DONE — Reviewed the eight changed files, checked their diff for whitespace errors, and verified 155 local documentation links and asset references.
+
+## Session — 2027-01-01 — Independent V0–V3 recheck
+
+- DONE — Matched the milestone scopes to the compiler tests and reran `cargo fmt --check`, `cargo check --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, `cargo build --offline --locked`, and `cargo test --offline --locked`. The fresh target directory used `CARGO_INCREMENTAL=0`. The build and test commands also passed with `--release`. Each profile passed 26 unit and 85 integration tests.
+- DONE — Ran both suites with QEMU 11.2.0, `FANG_QEMU_AARCH64=/usr/bin/qemu-aarch64-static`, `FANG_QEMU_RISCV64=/usr/bin/qemu-riscv64-static`, and `FANG_REQUIRE_CROSS_EXECUTION=1`. With each runner removed in turn, the strict release test failed with status 101 and identified the missing runner as expected.
+- DONE — Both profiles passed all 18 specification examples, three isolated diagnostic rejections, both README examples, both buffer tests, and `fang fmt --check` for all six pinned library modules. The cleanup executable and example archive matched byte-for-byte across profiles. The workspace release compiler matched the fresh release build.
+- DONE — Repeated `python3 tests/benchmark.py --runs 21` against a release compiler built from the publishing clone's `fc870a4`. The V2 and V3 check medians were 15.91 ms and 16.06 ms. Hosted build medians were 31.37 ms and 34.00 ms, with overlapping measured ranges. The two compilers produced byte-identical executables for that build workload.
+- DONE — The sorted compiler-input checksum list hashes to `73098e66776cc80993cdaa0b226cd8c94067747a4112c25f320da24a7731b73d`. The recheck found no outstanding issue within the documented scope. The publishing clone still records `fc870a4` as its `origin/main`, and the V3 tree is local. [Deferred features](SPEC.md#16-explicitly-deferred-features)
+
+## Session — 2027-01-01 — V4–V6 and the Fang kernel
+
+- DONE — V4 added stderr, owned files with explicit close, portable UTF-8 utilities, and allocator-explicit buffer resizing. Tests cover binary I/O, wrong descriptor modes, missing files, invalid paths, bounds, failed allocation, valid and malformed UTF-8, and exactly-once releases across successful resizes. Both compiler profiles also passed 256 supplementary UTF-8 cases checked against Python's decoder. [V4 specification](SPEC.md#22-v4-standard-library)
+- DONE — V5 added `fang version`, `fang test --summary=json`, and `fang build -g`. Verified JSON output and failure diagnostics, DWARF verification with `llvm-dwarfdump`, and source line entries from imported modules. Built and tested an extracted source preview. [V5 specification](SPEC.md#23-v5-developer-tools)
+- DONE — V6 added Linux x86-64 shared libraries through LLVM PIC and LLD. Verified direct linking and `dlopen` from C, exported C definitions, hidden support symbols, unresolved-symbol rejection, and output preservation on a failed link. [V6 specification](SPEC.md#24-v6-shared-libraries)
+- DONE — Ran `cargo fmt --check`, `cargo check --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, and offline locked builds and tests in both profiles. Each test profile passed 26 unit and 90 integration tests with `FANG_REQUIRE_CROSS_EXECUTION=1` and QEMU 11.2.0 for AArch64 and RISC-V. The 18 specification examples, buffer tests, and library and kernel formatter checks passed.
+- DONE — Ran `sh examples/kernel/kernel.sh test` with both bootstrap profiles. QEMU system 11.2.0 booted the kernel, accepted the documented commands and backspace handling, and returned the expected virtual halt status. The ELF has no undefined symbols. [Kernel example](examples/kernel/README.md)
+- BLOCKED — `sh examples/kernel/kernel.sh window` reached QEMU's GTK launch, which failed initialization. Connections to both desktop sockets returned `Operation not permitted`. The normal desktop launcher remains available in the example.
+- DONE — Verified the publishing clone was clean at `fc870a4` before this work. Root Git history remains unavailable. The V4–V6 implementation and source preview are local.
+
+## Session — 2027-01-01 — Kernel shell cleanup
+
+- DONE — Simplified the boot banner and help, and added Kanan Majidzada to the kernel's `version` output. Centralized line editing and handled CRLF as one line ending.
+- DONE — `fang fmt --check` and `fang check --freestanding` passed for the kernel source. Ran the exact serial transcript test under QEMU using both debug and release compilers. It verified the banner, version credit, CR, LF, CRLF, backspace, empty echo, unknown command, clear, and halt. `llvm-nm --undefined-only` found no undefined kernel ELF symbols.
+- DONE — `cargo fmt --check`, `cargo check --offline --locked --all-targets`, and `cargo test --offline --locked --quiet` passed. The release suite passed too. Each profile ran 116 tests with AArch64 and RISC-V QEMU execution required. Root Git metadata remains unavailable and the publishing clone was clean at `fc870a4`.
+- BLOCKED — Retried the QEMU `window` launcher. GTK initialization still fails in this workspace. [Kernel guide](examples/kernel/README.md)
+
+## Session — 2027-01-01 — Prepare the V3–V6 GitHub update
+
+- DONE — Compared with the clean publishing clone at `fc870a4` and prepared a 53-file update on top of that commit. The update contains V3–V6, the current kernel and documentation, and the repository's existing license. The local checkout path is recorded in `target/github-update-path`.
+- DONE — From the prepared checkout, ran `cargo fmt --check`, `cargo check --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, and `cargo build --offline --locked` with and without `--release`. Both profiles passed 116 tests with AArch64 and RISC-V QEMU execution required. Both compiler builds passed the kernel QEMU smoke test. The staged diff passed `git diff --cached --check`.
+- BLOCKED — `git ls-remote` could not resolve `github.com` from this workspace. The update remains local and can be pushed from a terminal with authenticated GitHub access.
+
 ## Reproduce the current bootstrap
 
 Use Rust and Cargo 1.101.0, LLVM 23.1.7 with `llvm-config`, X86, AArch64, and RISCV code generation and its loadable shared library, and LLD 23.1.7 on Linux x86-64. Set `LLVM_CONFIG` to a different `llvm-config` executable path if needed and `FANG_LLD` to the LLD path if `ld.lld` is unavailable on PATH. `cargo build --offline --locked` builds `target/debug/fang`. The LLVM C API path uses no Cargo dependencies. The conformance suite also uses Clang and llvm-nm 23.1.7. Set `FANG_CLANG` to the Clang executable if needed. Set `FANG_QEMU_AARCH64` and `FANG_QEMU_RISCV64` to user-mode QEMU executables to run the optional cross-target execution assertions.
+
+Static library output and its conformance tests use `llvm-ar` 23.1.7. Set `FANG_LLVM_AR` if the executable is outside PATH. Debug-info tests also use `llvm-dwarfdump`, and shared-library conformance uses a hosted Linux C linker and dynamic loader. The [kernel test](examples/kernel/README.md) uses `qemu-system-x86_64` separately from the two cross-target user-mode runners.
+
+To package a committed preview, archive that revision with a versioned prefix and deterministic gzip metadata. Extract into a clean directory and run the checks below. The local preview was assembled from the same project files plus the publishing repository's existing license, with sorted paths and normalized archive metadata.
+
+```sh
+mkdir -p target
+git archive --format=tar --prefix=fang-0.6.0-dev/ HEAD | gzip -n > target/fang-0.6.0-dev.tar.gz
+```
 
 ```sh
 cargo fmt --check
@@ -280,4 +342,4 @@ To reproduce the compiler-input identifier, run this from the repository root.
 
 ## Next task and how to resume
 
-Run the required cross-target test with both QEMU runners before closing the full verification audit. The specification records future work, including exclusive stored fields, generics, additional hosted targets, and self-hosting. [Unresolved design questions](SPEC.md#17-unresolved-design-questions)
+Review a small generics proposal next, including ownership modes, Copy constraints, and code generation. Later milestones can extend hosted targets and start self-hosting under the criteria in §13. [Unresolved design questions](SPEC.md#17-unresolved-design-questions)

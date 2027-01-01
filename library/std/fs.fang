@@ -1,0 +1,84 @@
+use core.utf8
+
+pub struct File {
+    private descriptor: i64
+}
+
+pub enum FileError {
+    InvalidPath
+    OpenFailed(i64)
+    ReadFailed(i64)
+    WriteFailed(i64)
+    CloseFailed(i64)
+}
+
+fn open(path: str, flags: i64, mode: i64, mut scratch: [u8]) -> File ! FileError {
+    if len(path) >= len(scratch) || len(path) > 4095 { return err(FileError.InvalidPath) }
+    var index: usize = 0
+    while index < len(path) {
+        let byte = utf8.byte_at(path, index)
+        if byte == 0 { return err(FileError.InvalidPath) }
+        scratch[index] = byte
+        index += 1
+    }
+    scratch[index] = 0
+    unsafe {
+        var descriptor = __fang_file_open(addr(scratch[0]), flags, mode)
+        while descriptor == -4 {
+            descriptor = __fang_file_open(addr(scratch[0]), flags, mode)
+        }
+        if descriptor < 0 { return err(FileError.OpenFailed(descriptor)) }
+        return ok(File.{ descriptor: descriptor })
+    }
+}
+
+pub fn open_read(path: str, mut scratch: [u8]) -> File ! FileError {
+    return open(path, 524288, 0, mut scratch)
+}
+
+pub fn create(path: str, mut scratch: [u8]) -> File ! FileError {
+    // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, with mode 0600 before umask.
+    return open(path, 524865, 384, mut scratch)
+}
+
+pub fn read(mut file: File, mut output: [u8]) -> usize ! FileError {
+    if len(output) == 0 { return ok(0) }
+    unsafe {
+        var count = __fang_file_read(file.descriptor, addr_mut(output[0]), len(output))
+        while count == -4 {
+            count = __fang_file_read(file.descriptor, addr_mut(output[0]), len(output))
+        }
+        if count < 0 { return err(FileError.ReadFailed(count)) }
+        return ok(count as usize)
+    }
+}
+
+pub fn write_all(mut file: File, input: [u8]) -> () ! FileError {
+    var offset: usize = 0
+    while offset < len(input) {
+        unsafe {
+            let count = __fang_file_write(file.descriptor, addr(input[offset]), len(input) - offset)
+            if count == -4 { continue }
+            if count <= 0 { return err(FileError.WriteFailed(count)) }
+            offset += count as usize
+        }
+    }
+    return ok(())
+}
+
+pub fn close(move file: File) -> () ! FileError {
+    var owned = move file
+    let descriptor = owned.descriptor
+    owned.descriptor = -1
+    unsafe {
+        let status = __fang_file_close(descriptor)
+        if status < 0 { return err(FileError.CloseFailed(status)) }
+    }
+    return ok(())
+}
+
+drop file: File {
+    if file.descriptor >= 0 {
+        unsafe { let status = __fang_file_close(file.descriptor) }
+    }
+}

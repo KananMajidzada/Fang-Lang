@@ -32,6 +32,7 @@ pub fn compile<'source>(
     modules: &[Module],
     include_tests: bool,
     architecture: Architecture,
+    debug_lines: bool,
 ) -> Result<ProgramIr<'source>, Diagnostic> {
     let program = parser::parse(source, modules)?;
     let mut types = Types::resolve(source, &program, architecture)?;
@@ -156,7 +157,7 @@ pub fn compile<'source>(
         .into_iter()
         .enumerate()
         .map(|(id, function)| {
-            Lowerer::new(source, &signatures, &types, modules).function(id, function)
+            Lowerer::new(source, &signatures, &types, modules, debug_lines).function(id, function)
         })
         .collect::<Result<Vec<_>, _>>()?;
     validate_symbols(&functions)?;
@@ -320,6 +321,8 @@ impl LoanFilter {
 struct PendingBlock {
     instructions: Vec<Instruction>,
     terminator: Option<Terminator>,
+    instruction_spans: Vec<Option<Span>>,
+    terminator_span: Option<Span>,
 }
 
 struct LogicalBranch {
@@ -396,6 +399,8 @@ struct Lowerer<'source, 'signatures> {
     types: &'signatures Types<'source>,
     programs: &'signatures [Module],
     module: ModuleId,
+    debug_lines: bool,
+    statement_span: Option<Span>,
     scopes: Vec<Scope<'source, 'signatures>>,
     in_cleanup: Option<CleanupContext<'source>>,
     // A root can have an active loan even when its type is unit and has no storage.
@@ -426,6 +431,7 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
         signatures: &'signatures HashMap<(ModuleId, &'source str), Signature<'signatures>>,
         types: &'signatures Types<'source>,
         programs: &'signatures [Module],
+        debug_lines: bool,
     ) -> Self {
         Self {
             source,
@@ -433,6 +439,8 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
             types,
             programs,
             module: 0,
+            debug_lines,
+            statement_span: None,
             scopes: vec![Scope::default()],
             in_cleanup: None,
             loans: Vec::new(),
@@ -525,6 +533,11 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
             self.emit_exit(Value::Unit, false)?;
         }
         if let Some(entry) = self.blocks.first_mut() {
+            if self.debug_lines {
+                entry
+                    .instruction_spans
+                    .splice(0..0, std::iter::repeat_n(None, self.temporary_flags.len()));
+            }
             entry.instructions.splice(
                 0..0,
                 self.temporary_flags
@@ -574,6 +587,8 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
                 .map(|block| BasicBlock {
                     instructions: block.instructions,
                     terminator: block.terminator.expect("each emitted block is terminated"),
+                    instruction_spans: block.instruction_spans,
+                    terminator_span: block.terminator_span,
                 })
                 .collect(),
         })
@@ -603,8 +618,28 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
     ) -> Result<(), Diagnostic> {
         statements.iter().try_for_each(|statement| {
             let checkpoint = self.owned_temporaries.len();
+            let previous = self.statement_span;
+            if self.debug_lines {
+                self.statement_span = match statement {
+                    Statement::Bind { name, .. }
+                    | Statement::BindFrom { name, .. }
+                    | Statement::Break(name)
+                    | Statement::Continue(name)
+                    | Statement::Cleanup { span: name, .. } => Some(*name),
+                    Statement::Assign { destination, .. } => Some(destination.span()),
+                    Statement::If { condition, .. }
+                    | Statement::While { condition, .. }
+                    | Statement::Return {
+                        value: condition, ..
+                    }
+                    | Statement::Assert(condition)
+                    | Statement::Expression(condition) => Some(condition.span()),
+                    Statement::Unsafe(_) => previous,
+                };
+            }
             self.statement(statement, return_type)?;
             self.finish_temporaries(checkpoint);
+            self.statement_span = previous;
             Ok(())
         })
     }
@@ -2018,9 +2053,6 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
                         })
                     }
                     [] if self.text(name) == "len" => Some(Type::USIZE),
-                    [] if self.text(name) == "__fang_stdout" => {
-                        Some(Type::Integer(IntegerType::I64))
-                    }
                     [] => match self.find_local(self.text(name)) {
                         Some(local) => self.function_result(local.ty),
                         None => self
@@ -2242,8 +2274,17 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
                 "__fang_monotonic" if self.programs[self.module].library => {
                     return self.monotonic_clock(arguments, call_span);
                 }
-                "__fang_stdout" if self.programs[self.module].library => {
-                    return self.write_stdout(arguments, call_span);
+                "__fang_text_write" if self.programs[self.module].library => {
+                    return self.write_text(arguments, call_span);
+                }
+                "__fang_str_byte" if self.programs[self.module].library => {
+                    return self.string_byte(arguments, call_span);
+                }
+                "__fang_file_open" | "__fang_file_close" | "__fang_file_read"
+                | "__fang_file_write"
+                    if self.programs[self.module].library =>
+                {
+                    return self.file_syscall(name, arguments, call_span);
                 }
                 "slice" => {
                     return Err(Diagnostic::source(
@@ -2664,6 +2705,11 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
     fn emit(&mut self, instruction: Instruction) {
         if let Some(block) = self.current {
             self.blocks[block].instructions.push(instruction);
+            if self.debug_lines {
+                self.blocks[block]
+                    .instruction_spans
+                    .push(self.statement_span);
+            }
         }
     }
 
@@ -2674,6 +2720,7 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
     }
 
     fn terminate(&mut self, block: BlockId, terminator: Terminator) {
+        self.blocks[block].terminator_span = self.statement_span;
         let previous = self.blocks[block].terminator.replace(terminator);
         assert!(previous.is_none(), "IR block already terminated");
     }
@@ -2983,6 +3030,7 @@ mod tests {
             }],
             false,
             Architecture::X86_64,
+            false,
         )
         .map(|program| program.functions)
     }

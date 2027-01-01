@@ -223,6 +223,49 @@ impl<'source, 'ast> Lowerer<'source, 'ast> {
         Ok(self.compute(result_type, Operation::MonotonicClock(place)))
     }
 
+    pub(super) fn file_syscall(
+        &mut self,
+        name: &str,
+        arguments: &'ast [Argument],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.require_unsafe(span, "native file operation")?;
+        self.require_intrinsic_values(arguments)?;
+        let integer = Type::Integer(IntegerType::I64);
+        let byte = Type::Integer(IntegerType::U8);
+        let shared = self.types.pointer_type(byte, false, span);
+        let exclusive = self.types.pointer_type(byte, true, span);
+        let (number, types): (_, &[Type]) = match name {
+            "__fang_file_open" => (2, &[shared, integer, integer]),
+            "__fang_file_close" => (3, &[integer]),
+            "__fang_file_read" => (0, &[integer, exclusive, Type::USIZE]),
+            "__fang_file_write" => (1, &[integer, shared, Type::USIZE]),
+            _ => unreachable!("unknown file intrinsic"),
+        };
+        if arguments.len() != types.len() {
+            return Err(Diagnostic::source(
+                "FNG0019",
+                "incorrect file operation argument count",
+                span,
+            ));
+        }
+        let mut values = [Value::Integer {
+            value: 0,
+            ty: IntegerType::I64,
+        }; 3];
+        for ((argument, &ty), value) in arguments.iter().zip(types).zip(&mut values) {
+            *value = self.expression(&argument.value, Some(ty))?;
+            self.require_type(*value, ty, argument.span)?;
+        }
+        Ok(self.compute(
+            integer,
+            Operation::FileSyscall {
+                number,
+                arguments: values,
+            },
+        ))
+    }
+
     fn require_intrinsic_values(&self, arguments: &[Argument]) -> Result<(), Diagnostic> {
         for argument in arguments {
             if argument.mode != BorrowMode::Shared {

@@ -209,7 +209,14 @@ impl Verifier<'_, '_> {
                 ..
             } => {
                 self.value_type(index, Type::USIZE)?;
-                let array = self.array(self.place(base)?)?;
+                let base_ty = self.place(base)?;
+                if base_ty == Type::Str {
+                    return require(
+                        length.is_none() && element == Type::Integer(IntegerType::U8),
+                        "invalid string byte index",
+                    );
+                }
+                let array = self.array(base_ty)?;
                 require(
                     array.length == length && array.element == element,
                     "index disagrees with its array or view",
@@ -416,6 +423,51 @@ impl Verifier<'_, '_> {
                 self.mapping_pointer(ty)?;
                 self.value_type(size, Type::USIZE)
             }
+            Operation::FileSyscall {
+                number,
+                arguments: [first, second, third],
+            } => {
+                let integer = Type::Integer(IntegerType::I64);
+                require(
+                    self.program.architecture == crate::target::Architecture::X86_64,
+                    "file operation requires Linux x86-64",
+                )?;
+                require(ty == integer, "invalid file operation result")?;
+                let pointer = |value: Value, mutable| {
+                    self.value(value)?;
+                    let Type::Pointer(id) = value.ty() else {
+                        return Err("file operation requires a byte pointer");
+                    };
+                    let pointer = self
+                        .program
+                        .pointers
+                        .get(id)
+                        .ok_or("invalid file pointer type")?;
+                    require(
+                        pointer.pointee == Type::Integer(IntegerType::U8)
+                            && pointer.mutable == mutable,
+                        "invalid file byte pointer type",
+                    )
+                };
+                match number {
+                    0 | 1 => {
+                        self.value_type(first, integer)?;
+                        pointer(second, number == 0)?;
+                        self.value_type(third, Type::USIZE)
+                    }
+                    2 => {
+                        pointer(first, false)?;
+                        self.value_type(second, integer)?;
+                        self.value_type(third, integer)
+                    }
+                    3 => {
+                        self.value_type(first, integer)?;
+                        self.value_type(second, integer)?;
+                        self.value_type(third, integer)
+                    }
+                    _ => Err("invalid file operation number"),
+                }
+            }
             Operation::UnmapMemory { pointer, size } => {
                 self.mapping_pointer(pointer.ty())?;
                 self.value(pointer)?;
@@ -501,11 +553,16 @@ impl Verifier<'_, '_> {
                 ty == Type::USIZE && matches!(self.place(place)?, Type::Slice(_) | Type::Str),
                 "length operation requires a view and returns usize",
             ),
-            Operation::WriteStdout { view, offset } => {
+            Operation::WriteText {
+                descriptor,
+                view,
+                offset,
+            } => {
                 require(
                     ty == Type::Integer(IntegerType::I64),
                     "incorrect native write result type",
                 )?;
+                self.value_type(descriptor, Type::Integer(IntegerType::I64))?;
                 self.place_type(view, Type::Str)?;
                 self.value_type(offset, Type::USIZE)
             }
@@ -702,6 +759,7 @@ mod tests {
             &[module],
             false,
             crate::target::Architecture::X86_64,
+            false,
         )
         .unwrap();
         let block = &mut program.functions[0].blocks[0];

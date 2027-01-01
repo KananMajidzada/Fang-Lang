@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+- Simplified the kernel shell output, credited Kanan Majidzada in `version`, and fixed duplicate prompts on CRLF input.
+- Added Linux x86-64 shared libraries with C ABI exports and position-independent code.
+- Added `fang version`, `fang test --summary=json`, and DWARF source line tables through `fang build -g`.
+- Added stderr, owned file descriptors, UTF-8 validation and byte access, and explicit buffer resize.
+- Added a freestanding Fang kernel with a QEMU boot and serial-shell smoke test.
+- Added `fang build --emit=staticlib` for deterministic static archives with C ABI exports on Linux x86-64, AArch64, and RISC-V.
 - Added a project README with the Fang logo, runnable examples, and a guide to the language and compiler documentation.
 - Fixed exact test selection for names such as `--json`.
-- Added explicit freestanding AArch64 and RISC-V ELF objects and static executable links.
+- Added explicit freestanding AArch64 and RISC-V ELF objects and static executable links, with QEMU execution tests for both targets.
 - Added seeded property tests with exact-name selection and single-case replay.
 - Added fixed-width integer bit operations and checked little-endian and big-endian byte codecs.
 - Added shared holder parameters and named native functions that return a holder from an explicit origin.

@@ -306,7 +306,7 @@ Each entry records a decision as proposed, accepted, rejected, or superseded. En
 
 ### FANG-028 — Freestanding AArch64 and RISC-V ELF
 
-**Status** Proposed and verified for cross-compilation and static linking.
+**Status** Proposed and verified for cross-compilation, static linking, and execution of the freestanding test fixtures under QEMU.
 
 - **Problem.** Extend native LLVM emission beyond the hosted x86-64 architecture without bringing its startup or Linux syscall code to other targets.
 - **Selected solution.** Select a target explicitly for freestanding checking and builds. Add AArch64 and RV64GC LP64D ELF targets with caller-supplied startup and fixed-arity integer and pointer C boundaries.
@@ -347,3 +347,47 @@ Each entry records a decision as proposed, accepted, rejected, or superseded. En
 - **Reasoning.** A single explicit origin is sufficient for views into one owner. The compiler can check the declaration, forward it across direct calls, and retain the source loan with the new holder.
 - **Consequences.** Returned holders use the native owned-value convention. Indirect producers, exclusive stored fields, and unrelated multiple return origins need additional design.
 - **Specification** [Shared stored borrows across native calls](SPEC.md#204-shared-stored-borrows-across-native-calls).
+
+### FANG-032 — Deterministic static libraries with a C interface
+
+**Status** Accepted and verified for V3.
+
+- **Problem.** Distribute native Fang code for linking with independently built programs.
+- **Selected solution.** Emit a regular GNU archive with an indexed ELF object. Keep C ABI definitions visible and give ordinary Fang functions internal linkage. Use the LLVM archiver and the driver's existing temporary-output handling.
+- **Alternatives considered.** Expose the Fang native ABI, ask callers to package general-purpose Fang objects, or introduce shared libraries and binary module imports in the same milestone.
+- **Reasoning.** The target C ABI gives independently compiled code a defined boundary. Internal linkage keeps independent modules' helper symbols from colliding. A single object reuses the existing compilation and optimization pipeline and requires no new Cargo dependency.
+- **Consequences.** Consumers declare the foreign symbols and supply archives and any dependencies to the final link. The archive command requires `llvm-ar`. Shared libraries and a stable native Fang binary interface need separate designs.
+- **Specification** [V3 static libraries](SPEC.md#21-v3-static-libraries).
+
+### FANG-033 — Explicit file ownership and library growth
+
+**Status** Accepted for V4.
+
+- **Problem.** Provide useful hosted I/O and resizable byte storage within the existing ownership and allocator rules.
+- **Selected solution.** Use move-only file descriptors with explicit close results and automatic best-effort cleanup, portable UTF-8 helpers, and buffer resize with an explicit allocator.
+- **Alternatives considered.** Default allocation, raw descriptor APIs, and adding a general growable container or string type first.
+- **Reasoning.** Caller scratch space makes path storage explicit. Library operations can express ownership and failures using existing syntax.
+- **Consequences.** Filesystem support is hosted Linux x86-64. UTF-8 helpers and buffer resize are portable. Resize preserves the original allocation on error.
+- **Specification** [V4 standard library](SPEC.md#22-v4-standard-library).
+
+### FANG-034 — Machine-readable tooling and DWARF line tables
+
+**Status** Accepted for V5.
+
+- **Problem.** Expose compiler and test results to tools and locate generated code in Fang sources.
+- **Selected solution.** Add explicit version and test-summary commands and opt-in DWARF line tables using frontend statement spans.
+- **Alternatives considered.** Overloading the existing diagnostic switch for test output and emitting full debugger variable and type data in the first version.
+- **Reasoning.** Independent switches preserve current CLI consumers. Line tables support address lookup and breakpoints within the existing optimized code path.
+- **Consequences.** `-g` keeps source paths in artifacts. Summary mode suppresses child output. Variable locations and debugger type data remain future work.
+- **Specification** [V5 developer tools](SPEC.md#23-v5-developer-tools).
+
+### FANG-035 — Linux x86-64 shared libraries
+
+**Status** Accepted for V6.
+
+- **Problem.** Link or load independently built Fang code into a hosted process.
+- **Selected solution.** Emit PIC with LLVM and link an ELF DSO with LLD. Restrict exports to Fang C ABI definitions and resolve required foreign symbols at link time.
+- **Alternatives considered.** Exposing Fang-native symbols, adding a runtime loader to the Fang CLI, and making all linked support symbols public.
+- **Reasoning.** Existing C ABI definitions identify the intended interface. A linker export map isolates support objects and unrelated native symbols.
+- **Consequences.** The host loader owns dynamic loading. Shared libraries introduce no implicit startup code or libc requirement. Other target profiles and versioned sonames remain separate.
+- **Specification** [V6 shared libraries](SPEC.md#24-v6-shared-libraries).

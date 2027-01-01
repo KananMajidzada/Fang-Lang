@@ -1,4 +1,5 @@
 mod c_abi;
+mod debug;
 mod destruction;
 mod ffi;
 mod linux_x86_64;
@@ -14,6 +15,7 @@ use crate::ir::{
     FunctionIr, Instruction, IntegerType, Operation, Place, ProgramIr, Terminator, Type, Value,
 };
 
+use crate::source::Sources;
 use crate::target::{Architecture, Target};
 static INIT: Once = Once::new();
 
@@ -24,15 +26,25 @@ pub enum Entry {
     Tests,
 }
 
+pub struct ObjectOptions<'a> {
+    pub internalize: bool,
+    pub pic: bool,
+    pub debug_sources: Option<&'a Sources>,
+}
+
 pub fn object(
     program: &ProgramIr<'_>,
     entry: Option<Entry>,
-    closed: bool,
+    options: ObjectOptions<'_>,
 ) -> Result<Vec<u8>, String> {
     if entry.is_some() && program.architecture != Architecture::X86_64 {
         return Err("hosted startup requires Linux x86-64".into());
     }
-    let internalize = entry.is_some() && closed;
+    let startup_calls_main = matches!(entry, Some(Entry::Unit | Entry::I32));
+    let mut debug = options
+        .debug_sources
+        .map(debug::DebugInfo::new)
+        .transpose()?;
     let mut ir = String::from("source_filename = \"fang\"\ndeclare void @llvm.trap()\n");
     for bits in [8, 16, 32, 64] {
         for signedness in ["s", "u"] {
@@ -97,15 +109,20 @@ pub fn object(
             id,
             function,
             program,
-            internalize && (function.symbol != "fang_main" || matches!(entry, Some(Entry::Tests))),
+            options.internalize && !(startup_calls_main && function.symbol == "fang_main"),
+            debug.as_mut(),
         );
     }
     ir.push_str(&globals);
     let startup = entry.map(|entry| startup(entry, program, &mut ir));
+    if let Some(debug) = debug {
+        debug.finish(&mut ir);
+    }
     emit(
         &ir,
         startup.as_deref(),
-        internalize,
+        options.internalize,
+        options.pic,
         program.architecture.target(),
     )
 }
@@ -198,6 +215,7 @@ fn lower_function(
     function: &FunctionIr<'_>,
     program: &ProgramIr<'_>,
     internal: bool,
+    mut debug: Option<&mut debug::DebugInfo<'_>>,
 ) {
     let functions = &program.functions;
     let ty = if function.borrowed_return.is_some() && !function.return_type.is_view() {
@@ -230,11 +248,17 @@ fn lower_function(
         ir.push_str(")\n");
         return;
     }
-    ir.push_str(") {\n");
+    let scope = debug.as_mut().map(|debug| debug.function(function));
+    ir.push(')');
+    if let Some(scope) = scope {
+        let _ = write!(ir, " !dbg !{scope}");
+    }
+    ir.push_str(" {\n");
     let mut needs_trap = false;
     for (block_id, block) in function.blocks.iter().enumerate() {
         let _ = writeln!(ir, "bb{block_id}:");
         if block_id == 0 {
+            let start = ir.len();
             for (slot, &ty) in function.slots.iter().enumerate() {
                 let _ = writeln!(ir, "  %slot{slot} = alloca {}", StorageType(ty));
             }
@@ -258,8 +282,12 @@ fn lower_function(
                     }
                 }
             }
+            if let (Some(debug), Some(scope)) = (debug.as_mut(), scope) {
+                debug.annotate(ir, start, scope, function.name_span);
+            }
         }
         for (instruction_id, instruction) in block.instructions.iter().enumerate() {
+            let start = ir.len();
             match *instruction {
                 Instruction::Assert { condition, success } => {
                     needs_trap = true;
@@ -555,6 +583,19 @@ fn lower_function(
                             LlvmPlace(place)
                         );
                     }
+                    Operation::FileSyscall { number, arguments } => {
+                        let [first, second, third] = arguments;
+                        let _ = writeln!(
+                            ir,
+                            "  %v{result} = call i64 asm sideeffect \"syscall\", \"={{rax}},0,{{rdi}},{{rsi}},{{rdx}},~{{rcx}},~{{r11}},~{{memory}},~{{cc}}\"(i64 {number}, {} {}, {} {}, {} {})",
+                            LlvmType(first.ty()),
+                            LlvmOperand(first),
+                            LlvmType(second.ty()),
+                            LlvmOperand(second),
+                            LlvmType(third.ty()),
+                            LlvmOperand(third)
+                        );
+                    }
                     Operation::MapMemory(size) => {
                         let _ = writeln!(
                             ir,
@@ -658,19 +699,29 @@ fn lower_function(
                         let length = view_length(ir, result, base);
                         let _ = writeln!(ir, "  %v{result} = add i64 {length}, 0");
                     }
-                    Operation::WriteStdout { view, offset } => {
+                    Operation::WriteText {
+                        descriptor,
+                        view,
+                        offset,
+                    } => {
+                        let descriptor = LlvmOperand(descriptor);
                         let length = view_length(ir, result, view);
                         let offset = LlvmOperand(offset);
                         needs_trap = true;
                         let _ = writeln!(
                             ir,
-                            "  %outside{result} = icmp ugt i64 {offset}, {length}\n  br i1 %outside{result}, label %trap, label %ok{result}\nok{result}:\n                             \x20 %strdata{result} = load ptr, ptr {}\n  %start{result} = getelementptr i8, ptr %strdata{result}, i64 {offset}\n                             \x20 %remaining{result} = sub i64 {length}, {offset}\n                             \x20 %v{result} = call i64 asm sideeffect \"syscall\", \"={{rax}},0,{{rdi}},{{rsi}},{{rdx}},~{{rcx}},~{{r11}},~{{memory}},~{{cc}}\"(i64 1, i64 1, ptr %start{result}, i64 %remaining{result})",
+                            "  %outside{result} = icmp ugt i64 {offset}, {length}\n  br i1 %outside{result}, label %trap, label %ok{result}\nok{result}:\n                             \x20 %strdata{result} = load ptr, ptr {}\n  %start{result} = getelementptr i8, ptr %strdata{result}, i64 {offset}\n                             \x20 %remaining{result} = sub i64 {length}, {offset}\n                             \x20 %v{result} = call i64 asm sideeffect \"syscall\", \"={{rax}},0,{{rdi}},{{rsi}},{{rdx}},~{{rcx}},~{{r11}},~{{memory}},~{{cc}}\"(i64 1, i64 {descriptor}, ptr %start{result}, i64 %remaining{result})",
                             LlvmPlace(view)
                         );
                     }
                 },
             }
+            if let (Some(debug), Some(scope)) = (debug.as_mut(), scope) {
+                let span = block.instruction_spans[instruction_id].unwrap_or(function.name_span);
+                debug.annotate(ir, start, scope, span);
+            }
         }
+        let start = ir.len();
         match block.terminator {
             Terminator::Return(value) if let Some(signature) = &foreign => {
                 signature.return_value(ir, block_id, value)
@@ -705,9 +756,21 @@ fn lower_function(
                 );
             }
         }
+        if let (Some(debug), Some(scope)) = (debug.as_mut(), scope) {
+            debug.annotate(
+                ir,
+                start,
+                scope,
+                block.terminator_span.unwrap_or(function.name_span),
+            );
+        }
     }
     if needs_trap {
+        let start = ir.len();
         ir.push_str("trap:\n  call void @llvm.trap()\n  unreachable\n");
+        if let (Some(debug), Some(scope)) = (debug.as_mut(), scope) {
+            debug.annotate(ir, start, scope, function.name_span);
+        }
     }
     ir.push_str("}\n");
 }
@@ -988,6 +1051,7 @@ fn emit(
     ir: &str,
     startup: Option<&str>,
     internalize: bool,
+    pic: bool,
     profile: Target,
 ) -> Result<Vec<u8>, String> {
     // LLVM's global target tables are initialized once before any target lookup.
@@ -1025,7 +1089,12 @@ fn emit(
             ffi::LLVMTargetMachineOptionsSetABI(options, abi.as_ptr());
         }
         ffi::LLVMTargetMachineOptionsSetCodeGenOptLevel(options, ffi::CODEGEN_DEFAULT);
-        ffi::LLVMTargetMachineOptionsSetRelocMode(options, ffi::RELOC_STATIC);
+        let reloc = if pic {
+            ffi::RELOC_PIC
+        } else {
+            ffi::RELOC_STATIC
+        };
+        ffi::LLVMTargetMachineOptionsSetRelocMode(options, reloc);
         ffi::LLVMTargetMachineOptionsSetCodeModel(options, ffi::CODE_MODEL_DEFAULT);
         let machine = Machine(ffi::LLVMCreateTargetMachineWithOptions(
             target,

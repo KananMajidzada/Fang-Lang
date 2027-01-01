@@ -25,15 +25,29 @@ use target::Architecture;
 
 const USAGE: &str = concat!(
     "Usage: fang [--json] check FILE [--freestanding] [--target TRIPLE]\n",
-    "       fang [--json] build FILE [--emit=obj | --freestanding] [--target TRIPLE] [-o PATH] [--link-object PATH]\n",
-    "       fang [--json] build FILE --freestanding --entry SYMBOL [--target TRIPLE] [--linker-script PATH] [-o PATH] [--link-object PATH]\n",
+    "       fang [--json] build FILE [-g] [--target TRIPLE] [-o PATH] [--link-object PATH]\n",
+    "       fang [--json] build FILE [--emit=obj | --emit=staticlib] [-g] [--freestanding] [--target TRIPLE] [-o PATH]\n",
+    "       fang [--json] build FILE --emit=sharedlib [-g] [-o PATH] [--link-object PATH]\n",
+    "       fang [--json] build FILE --freestanding --entry SYMBOL [-g] [--target TRIPLE] [--linker-script PATH] [-o PATH] [--link-object PATH]\n",
     "       fang [--json] run FILE [--link-object PATH]\n",
-    "       fang [--json] test FILE [--link-object PATH] [--exact NAME] [--seed SEED] [--cases COUNT | --case INDEX]\n",
+    "       fang [--json] test FILE [--summary=json] [--link-object PATH] [--exact NAME] [--seed SEED] [--cases COUNT | --case INDEX]\n",
     "       fang [--json] fmt FILE [--check]",
+    "\n       fang version",
 );
 
 fn main() -> ExitCode {
     let (args, json) = diagnostic_args(env::args_os().skip(1));
+    if args.as_slice() == ["version"] || args.as_slice() == ["--version"] {
+        if json {
+            println!(
+                "{{\"schema_version\":1,\"version\":\"{}\"}}",
+                env!("CARGO_PKG_VERSION")
+            );
+        } else {
+            println!("fang {}", env!("CARGO_PKG_VERSION"));
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
@@ -88,6 +102,7 @@ struct Invocation {
     file: PathBuf,
     freestanding: bool,
     architecture: Architecture,
+    debug_lines: bool,
     link_entry: Option<OsString>,
     linker_script: Option<PathBuf>,
     link_objects: Vec<PathBuf>,
@@ -95,15 +110,18 @@ struct Invocation {
 
 enum Action {
     Check,
-    Build {
-        object: bool,
-        output: Option<PathBuf>,
-    },
+    Build { emit: Emit, output: Option<PathBuf> },
     Run,
     Test(TestOptions),
-    Format {
-        check: bool,
-    },
+    Format { check: bool },
+}
+
+#[derive(PartialEq, Eq)]
+enum Emit {
+    Default,
+    Object,
+    StaticLibrary,
+    SharedLibrary,
 }
 
 fn parse_args(args: &[OsString]) -> Result<Invocation, Diagnostic> {
@@ -113,7 +131,7 @@ fn parse_args(args: &[OsString]) -> Result<Invocation, Diagnostic> {
     let mut action = match command.to_str() {
         Some("check") => Action::Check,
         Some("build") => Action::Build {
-            object: false,
+            emit: Emit::Default,
             output: None,
         },
         Some("run") => Action::Run,
@@ -124,6 +142,7 @@ fn parse_args(args: &[OsString]) -> Result<Invocation, Diagnostic> {
     let mut file = None;
     let mut freestanding = false;
     let mut architecture = None;
+    let mut debug_lines = false;
     let mut link_entry = None;
     let mut linker_script = None;
     let mut link_objects = Vec::new();
@@ -167,8 +186,20 @@ fn parse_args(args: &[OsString]) -> Result<Invocation, Diagnostic> {
                     "a u32 case index",
                 )?);
             }
+            (Action::Test(options), Some("--summary=json")) if !options.json_summary => {
+                options.json_summary = true;
+            }
+            (Action::Build { .. }, Some("-g")) if !debug_lines => debug_lines = true,
             (Action::Format { check }, Some("--check")) if !*check => *check = true,
-            (Action::Build { object, .. }, Some("--emit=obj")) if !*object => *object = true,
+            (Action::Build { emit, .. }, Some("--emit=obj")) if *emit == Emit::Default => {
+                *emit = Emit::Object;
+            }
+            (Action::Build { emit, .. }, Some("--emit=staticlib")) if *emit == Emit::Default => {
+                *emit = Emit::StaticLibrary;
+            }
+            (Action::Build { emit, .. }, Some("--emit=sharedlib")) if *emit == Emit::Default => {
+                *emit = Emit::SharedLibrary;
+            }
             (Action::Build { .. }, Some("--entry")) if link_entry.is_none() => {
                 link_entry = Some(
                     arguments
@@ -220,17 +251,34 @@ fn parse_args(args: &[OsString]) -> Result<Invocation, Diagnostic> {
         return Err(usage("`--cases` and `--case` cannot be combined"));
     }
     let architecture = architecture.unwrap_or_default();
+    if freestanding
+        && matches!(
+            action,
+            Action::Build {
+                emit: Emit::SharedLibrary,
+                ..
+            }
+        )
+    {
+        return Err(usage("shared libraries require hosted Linux x86-64"));
+    }
     if architecture != Architecture::X86_64 && !freestanding {
         return Err(usage("this target requires `--freestanding`"));
     }
-    let object = matches!(action, Action::Build { object: true, .. });
-    if link_entry.is_some() && (!freestanding || object) {
+    let relocatable = matches!(
+        action,
+        Action::Build {
+            emit: Emit::Object | Emit::StaticLibrary,
+            ..
+        }
+    );
+    if link_entry.is_some() && (!freestanding || relocatable) {
         return Err(usage("`--entry` requires a freestanding executable link"));
     }
     if linker_script.is_some() && link_entry.is_none() {
         return Err(usage("`--linker-script` requires `--entry`"));
     }
-    if !link_objects.is_empty() && (object || (freestanding && link_entry.is_none())) {
+    if !link_objects.is_empty() && (relocatable || (freestanding && link_entry.is_none())) {
         return Err(usage("`--link-object` requires an executable link"));
     }
     Ok(Invocation {
@@ -238,6 +286,7 @@ fn parse_args(args: &[OsString]) -> Result<Invocation, Diagnostic> {
         file,
         freestanding,
         architecture,
+        debug_lines,
         link_entry,
         linker_script,
         link_objects,
@@ -254,28 +303,36 @@ fn execute(command: &Invocation, sources: &mut Sources, json: bool) -> Result<u8
         &modules,
         matches!(command.action, Action::Check | Action::Test(_)),
         command.architecture,
+        command.debug_lines,
     )?;
     let end = sources.root_end();
     match &command.action {
         Action::Check => Ok(0),
         Action::Format { .. } => unreachable!("formatting stops before semantic checks"),
         Action::Test(options) => run_tests(&program, &command.link_objects, sources, options, json),
-        Action::Build { object, output } => {
-            let link = if let Some(entry) = &command.link_entry {
-                Link::Freestanding {
+        Action::Build { emit, output } => {
+            let kind = match (emit, &command.link_entry) {
+                (_, Some(entry)) => Artifact::Freestanding {
                     entry,
                     script: command.linker_script.as_deref(),
-                }
-            } else if *object || command.freestanding {
-                Link::Object
-            } else {
-                Link::Hosted(entry_point(&program.functions, end)?)
+                },
+                (Emit::StaticLibrary, None) => Artifact::StaticLibrary,
+                (Emit::SharedLibrary, None) => Artifact::SharedLibrary,
+                (Emit::Object, None) => Artifact::Object,
+                (Emit::Default, None) if command.freestanding => Artifact::Object,
+                (Emit::Default, None) => Artifact::Hosted(entry_point(&program.functions, end)?),
             };
             let output = output.clone().unwrap_or_else(|| {
-                let mut filename = command.file.file_stem().unwrap().to_owned();
-                if matches!(link, Link::Object) {
-                    filename.push(".o");
-                }
+                let stem = command.file.file_stem().unwrap();
+                let (prefix, extension) = match kind {
+                    Artifact::Object => ("", ".o"),
+                    Artifact::StaticLibrary => ("lib", ".a"),
+                    Artifact::SharedLibrary => ("lib", ".so"),
+                    _ => ("", ""),
+                };
+                let mut filename = OsString::from(prefix);
+                filename.push(stem);
+                filename.push(extension);
                 PathBuf::from(filename)
             });
             if let Ok(destination) = output.canonicalize() {
@@ -287,7 +344,7 @@ fn execute(command: &Invocation, sources: &mut Sources, json: bool) -> Result<u8
                     .iter()
                     .any(|path| path.canonicalize().is_ok_and(|input| input == destination))
                 {
-                    return Err(usage("the output path would overwrite a linked object"));
+                    return Err(usage("the output path would overwrite a linker input"));
                 }
                 if command
                     .linker_script
@@ -302,7 +359,13 @@ fn execute(command: &Invocation, sources: &mut Sources, json: bool) -> Result<u8
                 .filter(|path| !path.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
             let directory = Scratch::create(parent)?;
-            let artifact = build(&program, link, &directory, &command.link_objects)?;
+            let artifact = build(
+                &program,
+                kind,
+                &directory,
+                &command.link_objects,
+                command.debug_lines.then_some(sources),
+            )?;
             fs::rename(&artifact, &output).map_err(|error| io_error("write", &output, error))?;
             Ok(0)
         }
@@ -311,9 +374,10 @@ fn execute(command: &Invocation, sources: &mut Sources, json: bool) -> Result<u8
             let directory = Scratch::create(&env::temp_dir())?;
             let executable = build(
                 &program,
-                Link::Hosted(entry),
+                Artifact::Hosted(entry),
                 &directory,
                 &command.link_objects,
+                None,
             )?;
             let status = launch(&mut Command::new(&executable), json).map_err(|error| {
                 Diagnostic::driver(
@@ -380,6 +444,7 @@ struct TestOptions {
     seed: Option<u64>,
     count: Option<NonZeroU32>,
     case: Option<u32>,
+    json_summary: bool,
 }
 
 fn parse_test_number<T: std::str::FromStr>(
@@ -431,19 +496,25 @@ fn run_tests(
                 1,
             ));
         }
-        println!("No tests found");
+        if options.json_summary {
+            print_test_summary(0, 0, 0);
+        } else {
+            println!("No tests found");
+        }
         return Ok(0);
     }
     let directory = Scratch::create(&env::temp_dir())?;
     let executable = build(
         program,
-        Link::Hosted(llvm::Entry::Tests),
+        Artifact::Hosted(llvm::Entry::Tests),
         &directory,
         link_objects,
+        None,
     )?;
     let seed = options.seed.unwrap_or_default();
     let count = options.count.map_or(64, NonZeroU32::get);
     let mut failures = Vec::new();
+    let mut executed = 0_u64;
     for &(index, function) in &tests {
         let name = function.test_name.as_deref().expect("selected test");
         let property = !function.parameter_types.is_empty();
@@ -464,13 +535,17 @@ fn run_tests(
             };
             let mut child = Command::new(&executable);
             child.arg(index.to_string()).arg(input.to_string());
-            let status = launch(&mut child, json).map_err(|error| {
+            if options.json_summary {
+                child.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+            let status = launch(&mut child, json && !options.json_summary).map_err(|error| {
                 Diagnostic::driver(
                     "FNG0105",
                     format!("could not execute Fang test {name:?}: {error}"),
                     3,
                 )
             })?;
+            executed += 1;
             if !status.success() {
                 failed = true;
                 let label = if property {
@@ -478,7 +553,9 @@ fn run_tests(
                 } else {
                     format!("test {name:?}")
                 };
-                println!("{label} failed ({status})");
+                if !options.json_summary {
+                    println!("{label} failed ({status})");
+                }
                 failures.push((
                     function.name_span,
                     Diagnostic::source(
@@ -490,7 +567,7 @@ fn run_tests(
                 break;
             }
         }
-        if !failed {
+        if !failed && !options.json_summary {
             if property {
                 println!("property test {name:?} passed ({expected} cases, seed {seed})");
             } else {
@@ -498,8 +575,18 @@ fn run_tests(
             }
         }
     }
-    if failures.is_empty() {
+    if options.json_summary {
+        print_test_summary(tests.len() - failures.len(), failures.len(), executed);
+    } else if failures.is_empty() {
         println!("{} tests passed", tests.len());
+    } else {
+        println!(
+            "{} passed, {} failed",
+            tests.len() - failures.len(),
+            failures.len()
+        );
+    }
+    if failures.is_empty() {
         return Ok(0);
     }
     failures.sort_by_key(|(span, _)| {
@@ -507,15 +594,14 @@ fn run_tests(
             .location(*span)
             .map(|(file, _, span)| (file, span.start))
     });
-    println!(
-        "{} passed, {} failed",
-        tests.len() - failures.len(),
-        failures.len()
-    );
     for (_, error) in failures {
         let _ = report(error, Some(sources), json);
     }
     Ok(1)
+}
+
+fn print_test_summary(passed: usize, failed: usize, cases: u64) {
+    println!("{{\"schema_version\":1,\"passed\":{passed},\"failed\":{failed},\"cases\":{cases}}}");
 }
 
 fn launch(child: &mut Command, json: bool) -> io::Result<ExitStatus> {
@@ -569,8 +655,10 @@ fn entry_point(functions: &[FunctionIr<'_>], end: usize) -> Result<llvm::Entry, 
     }
 }
 
-enum Link<'a> {
+enum Artifact<'a> {
     Object,
+    StaticLibrary,
+    SharedLibrary,
     Hosted(llvm::Entry),
     Freestanding {
         entry: &'a OsStr,
@@ -580,20 +668,35 @@ enum Link<'a> {
 
 fn build(
     program: &ir::ProgramIr<'_>,
-    link: Link<'_>,
+    kind: Artifact<'_>,
     directory: &Scratch,
     link_objects: &[PathBuf],
+    debug_sources: Option<&Sources>,
 ) -> Result<PathBuf, Diagnostic> {
     let object = directory.0.join("program.o");
-    let startup = match link {
-        Link::Hosted(entry) => Some(entry),
+    let startup = match kind {
+        Artifact::Hosted(entry) => Some(entry),
         _ => None,
     };
-    let bytes = llvm::object(program, startup, link_objects.is_empty())
-        .map_err(|error| Diagnostic::driver("FNG0103", error, 3))?;
+    let shared = matches!(kind, Artifact::SharedLibrary);
+    let internalize = shared
+        || matches!(kind, Artifact::StaticLibrary)
+        || (startup.is_some() && link_objects.is_empty());
+    let bytes = llvm::object(
+        program,
+        startup,
+        llvm::ObjectOptions {
+            internalize,
+            pic: shared,
+            debug_sources,
+        },
+    )
+    .map_err(|error| Diagnostic::driver("FNG0103", error, 3))?;
     fs::write(&object, bytes).map_err(|error| io_error("write", &object, error))?;
-    if matches!(link, Link::Object) {
-        return Ok(object);
+    match kind {
+        Artifact::Object => return Ok(object),
+        Artifact::StaticLibrary => return archive(directory, &object),
+        _ => {}
     }
 
     let executable = directory.0.join("program");
@@ -609,17 +712,46 @@ fn build(
     command.args([
         "-m",
         program.architecture.target().linker_emulation,
-        "-static",
         "--gc-sections",
         "-z",
         "noexecstack",
     ]);
-    match link {
-        Link::Object => unreachable!(),
-        Link::Hosted(_) => {
+    if !shared {
+        command.arg("-static");
+    }
+    match kind {
+        Artifact::Object | Artifact::StaticLibrary => unreachable!(),
+        Artifact::Hosted(_) => {
             command.arg("--entry=_start");
         }
-        Link::Freestanding { entry, script } => {
+        Artifact::SharedLibrary => {
+            use std::fmt::Write as _;
+            let exports = directory.0.join("exports.map");
+            let mut symbols = String::from("{\n");
+            let mut definitions = program
+                .functions
+                .iter()
+                .filter(|function| function.foreign == Some(ir::Foreign::Definition))
+                .peekable();
+            if definitions.peek().is_some() {
+                symbols.push_str("  global:\n");
+                for function in definitions {
+                    let _ = writeln!(symbols, "    \"{}\";", function.symbol);
+                }
+            }
+            symbols.push_str("  local: *;\n};\n");
+            fs::write(&exports, symbols).map_err(|error| io_error("write", &exports, error))?;
+            command
+                .args([
+                    "-shared",
+                    "--no-undefined",
+                    "-z",
+                    "text",
+                    "--version-script",
+                ])
+                .arg(exports);
+        }
+        Artifact::Freestanding { entry, script } => {
             let mut entry_option = OsString::from("--entry=");
             entry_option.push(entry);
             command.arg(entry_option).arg("--fatal-warnings");
@@ -647,6 +779,28 @@ fn build(
         ));
     }
     Ok(executable)
+}
+
+fn archive(directory: &Scratch, object: &Path) -> Result<PathBuf, Diagnostic> {
+    let output = directory.0.join("library.a");
+    let archiver = env::var_os("FANG_LLVM_AR").unwrap_or_else(|| "llvm-ar".into());
+    let result = Command::new(archiver)
+        .args(["--format=gnu", "rcsD"])
+        .arg(&output)
+        .arg(object)
+        .output()
+        .map_err(|error| {
+            Diagnostic::driver("FNG0109", format!("could not run llvm-ar: {error}"), 3)
+        })?;
+    if !result.status.success() {
+        let details = String::from_utf8_lossy(&result.stderr);
+        return Err(Diagnostic::driver(
+            "FNG0109",
+            format!("llvm-ar failed ({}): {}", result.status, details.trim_end()),
+            1,
+        ));
+    }
+    Ok(output)
 }
 
 struct Scratch(PathBuf);

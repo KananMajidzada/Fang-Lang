@@ -125,6 +125,539 @@ fn object_is_relocatable_and_has_no_implicit_entry() {
 }
 
 #[test]
+fn static_libraries_link_with_fang_and_c_and_isolate_native_symbols() {
+    let fixture = Fixture::new();
+    fixture.source(
+        "first.part.fang",
+        r#"
+pub fn adjust(value: i32) -> i32 { return value + 1 }
+fn main() {}
+extern "C" fn external_increment(value: i32) -> i32
+extern "C" fn add_two(value: i32) -> i32 {
+    unsafe { return external_increment(adjust(value)) }
+}
+"#,
+    );
+    fixture.source(
+        "second.fang",
+        r#"
+pub fn adjust(value: i32) -> i32 { return value + 3 }
+extern "C" fn add_three(value: i32) -> i32 { return adjust(value) }
+extern "C" fn external_increment(value: i32) -> i32 { return value + 1 }
+"#,
+    );
+    assert_success(fixture.fang(&["build", "--emit=staticlib", "first.part.fang"]));
+    assert_success(fixture.fang(&["build", "--emit=staticlib", "second.fang"]));
+    let bytes = fs::read(fixture.0.join("libfirst.part.a")).unwrap();
+    assert!(bytes.starts_with(b"!<arch>\n/               "));
+    fs::create_dir(fixture.0.join("outputs with spaces")).unwrap();
+    assert_success(fixture.fang(&[
+        "build",
+        "--emit=staticlib",
+        "first.part.fang",
+        "-o",
+        "outputs with spaces/renamed.a",
+    ]));
+    assert_eq!(
+        bytes,
+        fs::read(fixture.0.join("outputs with spaces/renamed.a")).unwrap()
+    );
+
+    let symbols = Command::new("llvm-nm")
+        .current_dir(&fixture.0)
+        .args(["--defined-only", "--extern-only", "libfirst.part.a"])
+        .output()
+        .unwrap();
+    assert!(symbols.status.success());
+    let symbols = String::from_utf8(symbols.stdout).unwrap();
+    let names: Vec<_> = symbols
+        .lines()
+        .filter_map(|line| line.split_ascii_whitespace().nth(2))
+        .collect();
+    assert_eq!(names, ["add_two"], "{symbols}");
+
+    fixture.source(
+        "caller.fang",
+        r#"
+extern "C" fn add_two(value: i32) -> i32
+extern "C" fn add_three(value: i32) -> i32
+fn main() -> i32 {
+    unsafe { return add_two(17) + add_three(20) }
+}
+test "archive calls" {
+    unsafe { assert add_two(17) + add_three(20) == 42 }
+}
+"#,
+    );
+    let inputs = [
+        "--link-object",
+        "libfirst.part.a",
+        "--link-object",
+        "libsecond.a",
+    ];
+    let mut run = vec!["run", "caller.fang"];
+    run.extend(inputs);
+    assert_eq!(fixture.fang(&run).status.code(), Some(42));
+    let mut tests = vec!["test", "caller.fang"];
+    tests.extend(inputs);
+    assert_success(fixture.fang(&tests));
+
+    fixture.source(
+        "caller.c",
+        "extern int add_two(int);\nextern int add_three(int);\n\
+         int c_entry(void) { return add_two(17) + add_three(20); }\n",
+    );
+    fixture.source(
+        "start.s",
+        r#"
+.text
+.globl _start
+_start:
+    andq $-16, %rsp
+    call c_entry
+    movl %eax, %edi
+    movl $60, %eax
+    syscall
+    ud2
+"#,
+    );
+    let clang = std::env::var_os("FANG_CLANG").unwrap_or_else(|| "clang".into());
+    for (source, output) in [("caller.c", "caller.o"), ("start.s", "start.o")] {
+        assert_success(
+            Command::new(&clang)
+                .current_dir(&fixture.0)
+                .args([
+                    "-ffreestanding",
+                    "-fno-stack-protector",
+                    "-c",
+                    source,
+                    "-o",
+                    output,
+                ])
+                .output()
+                .unwrap(),
+        );
+    }
+    assert_success(
+        Command::new(std::env::var_os("FANG_LLD").unwrap_or_else(|| "ld.lld".into()))
+            .current_dir(&fixture.0)
+            .args([
+                "-static",
+                "--entry=_start",
+                "start.o",
+                "caller.o",
+                "libfirst.part.a",
+                "libsecond.a",
+                "-o",
+                "c-caller",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fixture.native_status("c-caller").code(), Some(42));
+}
+
+#[test]
+fn static_library_failures_preserve_existing_outputs() {
+    let fixture = Fixture::new();
+    fixture.source(
+        "answer.fang",
+        "extern \"C\" fn answer() -> i32 { return 42 }\n",
+    );
+    let arguments = ["build", "--emit=staticlib", "answer.fang"];
+    assert_success(fixture.fang(&arguments));
+    let path = fixture.0.join("libanswer.a");
+    let original = fs::read(&path).unwrap();
+
+    for conflicting in [
+        &["--emit=obj"][..],
+        &["--emit=staticlib"][..],
+        &["--freestanding", "--entry", "boot"][..],
+        &["--linker-script", "program.ld"][..],
+        &["--link-object", "extra.o"][..],
+        &["-o", "answer.fang"][..],
+    ] {
+        let mut invalid = arguments.to_vec();
+        invalid.extend(conflicting);
+        let failure = fixture.fang(&invalid);
+        assert_eq!(failure.status.code(), Some(2), "{conflicting:?}");
+        assert!(
+            String::from_utf8(failure.stderr)
+                .unwrap()
+                .contains("FNG0101")
+        );
+    }
+
+    for (tool, status, message) in [
+        (
+            fixture.0.join("missing-llvm-ar"),
+            3,
+            "could not run llvm-ar",
+        ),
+        (PathBuf::from("/bin/false"), 1, "llvm-ar failed"),
+    ] {
+        let failure = Command::new(env!("CARGO_BIN_EXE_fang"))
+            .current_dir(&fixture.0)
+            .env("FANG_LLVM_AR", tool)
+            .arg("--json")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert_eq!(failure.status.code(), Some(status));
+        let diagnostic = String::from_utf8(failure.stderr).unwrap();
+        assert!(diagnostic.contains(r#""id":"FNG0109""#), "{diagnostic}");
+        assert!(diagnostic.contains(message), "{diagnostic}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    fixture.source(
+        "answer.fang",
+        "extern \"C\" fn answer() -> i32 { return () }\n",
+    );
+    assert_eq!(fixture.fang(&arguments).status.code(), Some(1));
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 2);
+}
+
+#[test]
+fn standard_library_files_round_trip_and_stderr_is_separate() {
+    let fixture = Fixture::new();
+    fixture.source("payload", "longer original contents");
+    fixture.source(
+        "files.fang",
+        r#"
+use std.fs
+use std.io
+
+fn exercise() -> bool ! fs.FileError {
+    var scratch: [u8, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let data: [u8, 3] = [0, 65, 255]
+    var writer = fs.create("payload", mut slice(scratch))?
+    var bytes: [u8, 4] = [99, 99, 99, 99]
+    match fs.read(mut writer, mut slice(bytes)) {
+        err(error) => {
+            match error {
+                ReadFailed(code) => { if code != -9 { return ok(false) } }
+                _ => { return ok(false) }
+            }
+        }
+        ok(_) => { return ok(false) }
+    }
+    fs.write_all(mut writer, slice(data))?
+    fs.close(move writer)?
+    var reader = fs.open_read("payload", mut slice(scratch))?
+    match fs.write_all(mut reader, slice(data)) {
+        err(error) => {
+            match error {
+                WriteFailed(code) => { if code != -9 { return ok(false) } }
+                _ => { return ok(false) }
+            }
+        }
+        ok(_) => { return ok(false) }
+    }
+    let count = fs.read(mut reader, mut slice(bytes))?
+    if count != 3 || bytes[0] != 0 || bytes[1] != 65 || bytes[2] != 255 || bytes[3] != 99 {
+        return ok(false)
+    }
+    if fs.read(mut reader, mut slice(bytes))? != 0 { return ok(false) }
+    fs.close(move reader)?
+    match move fs.open_read("bad\0path", mut slice(scratch)) {
+        err(error) => {
+            match error {
+                InvalidPath => {}
+                _ => { return ok(false) }
+            }
+        }
+        _ => { return ok(false) }
+    }
+    match move fs.open_read("does-not-exist", mut slice(scratch)) {
+        err(error) => {
+            match error {
+                OpenFailed(code) => { return ok(code == -2) }
+                _ => { return ok(false) }
+            }
+        }
+        _ => { return ok(false) }
+    }
+}
+
+fn main() -> i32 {
+    match exercise() {
+        ok(value) => { if !value { return 1 } }
+        err(_) => { return 2 }
+    }
+    match io.println("stdout") {
+        ok(_) => {}
+        err(_) => { return 3 }
+    }
+    return match io.eprintln("stderr") {
+        ok(_) => 0
+        err(_) => 4
+    }
+}
+"#,
+    );
+    let run = fixture.fang(&["run", "files.fang"]);
+    assert_success(run.clone());
+    assert_eq!(run.stdout, b"stdout\n");
+    assert_eq!(run.stderr, b"stderr\n");
+    assert_eq!(fs::read(fixture.0.join("payload")).unwrap(), [0, 65, 255]);
+    let rejected = fixture.fang(&["check", "--freestanding", "files.fang"]);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("cannot import `std`"));
+}
+
+#[test]
+fn utf8_validation_and_buffer_resize_preserve_safe_byte_access() {
+    let fixture = Fixture::new();
+    fixture.source(
+        "bytes.fang",
+        r#"
+use core.mem
+use core.utf8
+use std.alloc
+
+unsafe fn never_allocate(size: usize, alignment: usize) -> * mut u8 {
+    unsafe { return null }
+}
+unsafe fn no_release(pointer: * mut u8, size: usize, alignment: usize) {}
+
+fn resize_data() -> bool ! mem.BufferError {
+    let allocator = alloc.system_allocator()
+    var buffer = mem.new(allocator, 2)?
+    mem.set(mut buffer, 1, 42)?
+    mem.resize(mut buffer, allocator, 6)?
+    if mem.length(buffer) != 6 || mem.get(buffer, 1)? != 42 || mem.get(buffer, 5)? != 0 {
+        return ok(false)
+    }
+    let failing = unsafe_allocator()
+    match mem.resize(mut buffer, failing, 10) {
+        err(error) => {
+            match error {
+                AllocationFailed => {}
+                _ => { return ok(false) }
+            }
+        }
+        _ => { return ok(false) }
+    }
+    if mem.length(buffer) != 6 || mem.get(buffer, 1)? != 42 { return ok(false) }
+    mem.resize(mut buffer, allocator, 1)?
+    if mem.length(buffer) != 1 || mem.get(buffer, 0)? != 0 { return ok(false) }
+    mem.resize(mut buffer, allocator, 0)?
+    return ok(mem.length(buffer) == 0)
+}
+
+fn unsafe_allocator() -> mem.Allocator {
+    unsafe { return mem.from_callbacks(never_allocate, no_release) }
+}
+
+test "resize" {
+    assert match resize_data() {
+        ok(value) => value
+        err(_) => false
+    }
+}
+
+test "UTF-8" {
+    let valid: [u8, 8] = [0, 195, 169, 240, 159, 153, 130, 65]
+    let overlong: [u8, 2] = [192, 128]
+    let surrogate: [u8, 3] = [237, 160, 128]
+    let large: [u8, 4] = [244, 144, 128, 128]
+    let truncated: [u8, 2] = [226, 130]
+    let continuation: [u8, 3] = [226, 130, 65]
+    assert utf8.is_valid(slice(valid))
+    assert !utf8.is_valid(slice(overlong))
+    assert !utf8.is_valid(slice(surrogate))
+    assert !utf8.is_valid(slice(large))
+    assert !utf8.is_valid(slice(truncated))
+    assert !utf8.is_valid(slice(continuation))
+    assert utf8.scalar_count("\0é🙂A") == 4
+    assert utf8.byte_at("é", 1) == 169
+}
+"#,
+    );
+    assert_success(fixture.fang(&["test", "bytes.fang"]));
+    fixture.source(
+        "trap.fang",
+        "use core.utf8\nfn main() -> i32 { return utf8.byte_at(\"é\", 2) as i32 }\n",
+    );
+    let trap = fixture.fang(&["run", "trap.fang"]);
+    assert_eq!(trap.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&trap.stderr).contains("FNG0105"));
+}
+
+#[test]
+fn version_and_machine_readable_test_summary_keep_streams_separate() {
+    let fixture = Fixture::new();
+    let version = fixture.fang(&["version"]);
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap(),
+        format!("fang {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    let json = fixture.fang(&["--json", "--version"]);
+    assert!(json.status.success());
+    assert_eq!(
+        String::from_utf8(json.stdout).unwrap(),
+        format!(
+            "{{\"schema_version\":1,\"version\":\"{}\"}}\n",
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    fixture.source(
+        "summary.fang",
+        r#"
+use std.io
+test "ordinary" {
+    match io.println("child output") {
+        ok(_) => {}
+        err(_) => {}
+    }
+}
+test "property"(sample: u64) { assert sample == 0 }
+"#,
+    );
+    let result = fixture.fang(&[
+        "--json",
+        "test",
+        "summary.fang",
+        "--summary=json",
+        "--cases",
+        "3",
+        "--seed",
+        "7",
+    ]);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        result.stdout,
+        b"{\"schema_version\":1,\"passed\":1,\"failed\":1,\"cases\":2}\n"
+    );
+    let diagnostics = String::from_utf8(result.stderr).unwrap();
+    assert!(diagnostics.contains("\"id\":\"FNG0106\""), "{diagnostics}");
+    assert!(diagnostics.contains("case 0 with seed 7"), "{diagnostics}");
+    assert!(!diagnostics.contains("child output"), "{diagnostics}");
+    fixture.source("empty.fang", "fn helper() {}");
+    let empty = fixture.fang(&["test", "empty.fang", "--summary=json"]);
+    assert!(empty.status.success());
+    assert_eq!(
+        empty.stdout,
+        b"{\"schema_version\":1,\"passed\":0,\"failed\":0,\"cases\":0}\n"
+    );
+}
+
+#[test]
+fn debug_builds_preserve_source_line_tables_across_modules() {
+    let fixture = Fixture::new();
+    fixture.source(
+        "lines.fang",
+        "use helper\nfn main() -> i32 {\n    let answer = helper.value(21)\n    return answer\n}\n",
+    );
+    fixture.source(
+        "helper.fang",
+        "use std.io\npub fn value(x: i32) -> i32 {\n    return match io.print(\"debug\") {\n        ok(_) => x + 21\n        err(_) => 1\n    }\n}\n",
+    );
+    assert_success(fixture.fang(&["build", "-g", "lines.fang"]));
+    assert_success(fixture.fang(&["build", "--emit=obj", "-g", "lines.fang"]));
+    let execution = Command::new(fixture.0.join("lines")).output().unwrap();
+    assert_eq!(execution.status.code(), Some(42));
+    assert_eq!(execution.stdout, b"debug");
+    for artifact in ["lines", "lines.o"] {
+        let dwarf = Command::new("llvm-dwarfdump")
+            .current_dir(&fixture.0)
+            .args(["--verify", artifact])
+            .output()
+            .unwrap();
+        assert_success(dwarf);
+        let lines = Command::new("llvm-dwarfdump")
+            .current_dir(&fixture.0)
+            .args(["--debug-line", artifact])
+            .output()
+            .unwrap();
+        assert!(lines.status.success());
+        let lines = String::from_utf8(lines.stdout).unwrap();
+        assert!(lines.contains("name: \"lines.fang\""), "{lines}");
+        assert!(lines.contains("name: \"helper.fang\""), "{lines}");
+        assert!(
+            lines.lines().any(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                fields
+                    .next()
+                    .is_some_and(|address| address.starts_with("0x"))
+                    && fields.next() == Some("3")
+            }),
+            "{lines}"
+        );
+    }
+}
+
+#[test]
+fn shared_libraries_export_only_fang_c_definitions_and_link_with_c() {
+    let fixture = Fixture::new();
+    fixture.source(
+        "library.fang",
+        r#"
+fn native(value: i32) -> i32 { return value + 1 }
+extern "C" fn support(value: i32) -> i32
+extern "C" fn answer(value: i32) -> i32 {
+    unsafe { return support(native(value)) }
+}
+extern "C" fn local() -> i32 { return 0 }
+"#,
+    );
+    fixture.source("support.c", "int support(int value) { return value * 2; }");
+    fixture.source(
+        "caller.c",
+        "#include <dlfcn.h>\nint main(void) {\n\
+         void * lib = dlopen(\"./liblibrary.so\", RTLD_NOW);\n\
+         if (!lib || dlsym(lib, \"support\") || !dlsym(lib, \"local\")) return 1;\n\
+         int (*answer)(int) = (int (*)(int))dlsym(lib, \"answer\");\n\
+         if (!answer) return 2;\n\
+         int result = answer(20);\n\
+         return dlclose(lib) == 0 ? result : 3;\n}\n",
+    );
+    let clang = std::env::var_os("FANG_CLANG").unwrap_or_else(|| "clang".into());
+    assert_success(
+        Command::new(&clang)
+            .current_dir(&fixture.0)
+            .args(["-fPIC", "-c", "support.c", "-o", "support.o"])
+            .output()
+            .unwrap(),
+    );
+    assert_success(fixture.fang(&[
+        "build",
+        "--emit=sharedlib",
+        "-g",
+        "library.fang",
+        "--link-object",
+        "support.o",
+    ]));
+    let library = fixture.0.join("liblibrary.so");
+    let bytes = fs::read(&library).unwrap();
+    assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+    assert_eq!(&bytes[16..20], &[3, 0, 62, 0]);
+    assert_success(
+        Command::new(clang)
+            .current_dir(&fixture.0)
+            .args(["-fuse-ld=lld", "caller.c", "-ldl", "-o", "caller"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fixture.native_status("caller").code(), Some(42));
+    let undefined = fixture.fang(&["--json", "build", "--emit=sharedlib", "library.fang"]);
+    assert_eq!(undefined.status.code(), Some(1));
+    let diagnostic = String::from_utf8(undefined.stderr).unwrap();
+    assert!(diagnostic.contains("\"id\":\"FNG0104\"") && diagnostic.contains("support"));
+    assert_eq!(fs::read(library).unwrap(), bytes);
+    let unsupported = fixture.fang(&[
+        "build",
+        "--emit=sharedlib",
+        "--freestanding",
+        "library.fang",
+    ]);
+    assert_eq!(unsupported.status.code(), Some(2));
+}
+
+#[test]
 fn unit_and_negative_returns_have_expected_process_status() {
     let fixture = Fixture::new();
     for (source, expected) in [("fn main() {}", 0), ("fn main() -> i32 { return -1 }", 255)] {
@@ -2587,20 +3120,22 @@ fn custom_allocator_outlives_its_binding_and_releases_exactly_once() {
     fixture.source(
         "partner.c",
         r#"
-static unsigned char bytes[31];
+static unsigned char bytes[31], larger[63];
 static int allocations, releases, active;
 unsigned char *alloc_bytes(unsigned long size, unsigned long alignment) {
-    if (active || size != sizeof(bytes) || alignment != 1) return 0;
+    int slot = size == sizeof(bytes) ? 1 : size == sizeof(larger) ? 2 : 0;
+    if (!slot || active & slot || alignment != 1) return 0;
     ++allocations;
-    active = 1;
-    return bytes;
+    active |= slot;
+    return slot == 1 ? bytes : larger;
 }
 void release_bytes(unsigned char *p, unsigned long size, unsigned long alignment) {
-    if (p != bytes || size != sizeof(bytes) || alignment != 1 || !active) __builtin_trap();
+    int slot = p == bytes && size == sizeof(bytes) ? 1 : p == larger && size == sizeof(larger) ? 2 : 0;
+    if (!(active & slot) || alignment != 1) __builtin_trap();
     ++releases;
-    active = 0;
+    active &= ~slot;
 }
-int verify_counts(void) { return allocations == 2 && releases == 2 && !active; }
+int verify_counts(void) { return allocations == 3 && releases == 3 && !active; }
 __attribute__((naked)) void boot_buffer(void) {
     __asm__("andq $-16, %rsp\ncall exercise_buffer\nmovl %eax, %edi\nmovl $60, %eax\nsyscall\nud2");
 }
@@ -2636,7 +3171,9 @@ fn check() -> bool ! mem.BufferError {
     let capability = allocator()
     var buffer = owner()?
     mem.set(mut buffer, 30, 47)?
-    buffer = mem.new(capability, 0)?
+    mem.resize(mut buffer, capability, 63)?
+    if mem.get(buffer, 30)? != 47 || mem.get(buffer, 62)? != 0 { return ok(false) }
+    mem.resize(mut buffer, capability, 0)?
     if mem.length(buffer) != 0 { return ok(false) }
     match mem.new(capability, 9223372036854775808) {
         ok(unexpected) => { return ok(false) }
@@ -3197,6 +3734,7 @@ fn cross_targets_emit_and_link_freestanding_elf() {
         "cross.fang",
         r#"
 use core.math
+use core.utf8
 
 struct Input { value: i32 }
 extern "C" fn partner(value: i32, marker: u32) -> i32
@@ -3207,6 +3745,8 @@ fn field(input: Input) -> i32 from input { return input.value }
 extern "C" fn fang_entry(number: i32) -> i32 {
     let input = Input.{ value: number }
     let source from field(input)
+    let bytes: [u8, 3] = [source as u8, 195, 169]
+    if !utf8.is_valid(slice(bytes)) { return 1 }
     unsafe { return partner(math.max_i32(source, 21), 4294967295) }
 }
 "#,
@@ -3314,6 +3854,30 @@ int partner(int value, unsigned marker) {
             "{}",
             String::from_utf8_lossy(&symbols.stderr)
         );
+        let archive = format!("lib{name}.a");
+        let mut library = vec!["build", "--emit=staticlib"];
+        library.extend(options);
+        library.extend(["-o", &archive]);
+        assert_success(fixture.fang(&library));
+        fixture.source("consumer.fang", "fn unused() {}\n");
+        let library_executable = format!("{name}-archive");
+        assert_success(fixture.fang(&[
+            "build",
+            "--freestanding",
+            "--target",
+            triple,
+            "consumer.fang",
+            "--entry",
+            "boot",
+            "--link-object",
+            "entry.o",
+            "--link-object",
+            &archive,
+            "--link-object",
+            "partner.o",
+            "-o",
+            &library_executable,
+        ]));
         let Some(qemu) = std::env::var_os(emulator) else {
             assert!(
                 std::env::var_os("FANG_REQUIRE_CROSS_EXECUTION").is_none(),
@@ -3321,8 +3885,13 @@ int partner(int value, unsigned marker) {
             );
             continue;
         };
-        let status = Fixture::fixture_status(Command::new(qemu).arg(fixture.0.join(name)), name);
-        assert_eq!(status.code(), Some(42), "{triple}: {status}");
+        for executable in [name, &library_executable] {
+            let status = Fixture::fixture_status(
+                Command::new(&qemu).arg(fixture.0.join(executable)),
+                executable,
+            );
+            assert_eq!(status.code(), Some(42), "{triple} {executable}: {status}");
+        }
     }
 }
 

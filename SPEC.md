@@ -199,7 +199,7 @@ For a hosted executable, the root defines one ordinary `fn main()` or `fn main()
 
 ## 11. LLVM compilation architecture
 
-**Confirmed.** The bootstrap is Rust and compiles directly through LLVM. The frontend owns language semantics. Initial outputs are executable and object files on Linux x86-64. Future targets include ARM64, RISC-V, Windows, macOS, WebAssembly, and bare metal. Static and shared library commands are later work.
+**Confirmed.** The bootstrap is Rust and compiles directly through LLVM. The frontend owns language semantics. Initial outputs are executable and object files on Linux x86-64. Future targets include ARM64, RISC-V, Windows, macOS, WebAssembly, and bare metal. V3 adds static libraries (§21), and V6 adds Linux x86-64 shared libraries (§24).
 
 **Proposed.**
 
@@ -229,12 +229,12 @@ The v2 direct C API bootstrap requires LLVM 23.1.7 with the X86, AArch64, and RI
 | Command | Proposed behavior |
 | --- | --- |
 | `fang check FILE` | Load imports and check syntax, resolution, types, and ownership, including test bodies. Generate no object. `--freestanding` rejects hosted modules. `--target TRIPLE` validates the selected target profile. |
-| `fang build FILE` | Build a native executable. `--emit=obj` selects object generation. `--freestanding` excludes hosted modules and defaults to object generation. Select a supported cross target with `--target TRIPLE`. Combine it with `--entry SYMBOL` to link an executable, optionally using `--linker-script PATH`. `-o PATH` chooses the output path. |
+| `fang build FILE` | Build a native executable. `--emit=obj` selects object generation. `--emit=staticlib` selects a static library (§21) and `--emit=sharedlib` selects a Linux x86-64 shared library (§24). `-g` enables debug line tables (§23). `--freestanding` excludes hosted modules and defaults to object generation. Select a supported cross target with `--target TRIPLE`. Use `--freestanding --entry SYMBOL` to link an executable, optionally using `--linker-script PATH`. `-o PATH` chooses the output path. |
 | `fang run FILE` | Build for the supported host and run. Forward normal child exit status. Report signal termination as a driver error. |
-| `fang test FILE` | Build and execute discovered tests in deterministic order. Isolate test traps so they report failures and other tests can run. See §20.2 for exact selection and seeded cases. |
+| `fang test FILE` | Build and execute discovered tests in deterministic order. Isolate test traps so they report failures and other tests can run. See §20.2 for exact selection and seeded cases and §23 for JSON summaries. |
 | `fang fmt FILE` | Normalize indentation and horizontal whitespace while preserving source tokens, comments, and literals. `--check` reports whether changes are needed without writing. |
 
-`build`, `run`, and `test` accept a repeated `--link-object PATH` for static executable links. Object emission and freestanding checks require no linked objects.
+`build`, `run`, and `test` accept a repeated `--link-object PATH` for static executable links. The path can name an ELF object or a compatible static archive. Object and archive generation require no linked objects.
 
 Reserve exit status 0 for successful compiler invocations, 1 for source, link, test, or formatting-check failures, 2 for invalid invocation, and 3 for internal or tool execution failures. The child exit status of a successful launch through `run` can overlap compiler statuses. Reproducibility requires deterministic path resolution, work ordering, symbol generation, and test discovery. Byte reproducibility is evaluated with fixed sources, path mapping, target, flags, and pinned tools. Commands, arguments, and test harness details remain proposals.
 
@@ -496,16 +496,17 @@ The Stage 0 identifiers below are assigned to the diagnostic categories currentl
 | `FNG0106` | One or more discovered tests failed |
 | `FNG0107` | Formatting required or could not be safely applied |
 | `FNG0108` | Invalid Fang intermediate representation |
+| `FNG0109` | Static archiver failed or could not be launched |
 
 ## 16. Explicitly deferred features
 
 **Deferred.**
 
 - V1 returned borrows are specified in §18.1. V2 shared stored borrows are specified in §19 and §20.4. Exclusive stored borrows, multiple named return origins, and more advanced lifetime analysis remain deferred.
-- Heap-backed strings, growable containers, stateful scoped allocators, and additional standard library facilities follow the tested allocator and byte-buffer interface in §18.2.
+- Heap-backed strings, general-purpose containers, and stateful scoped allocators follow the fixed-size and resizable byte-buffer interfaces in §18.2 and §22.
 - Additional C types, variadic definitions, nullable callbacks, platform ABIs beyond Linux x86-64, and stable cross-release binary interfaces are later work. `extern "js"` and `export` are reserved for future WebAssembly work.
-- Freestanding execution on bare metal, targets beyond the ELF profiles in §20.1, dynamic linking workflows, and library artifact commands follow the initial Linux object and executable pipeline.
-- Generics require a separate design review. Closures, concurrency, effects, package management, advanced tooling, debug information, and advanced optimization remain deferred. Self-hosting follows the exit criteria in §13.
+- General-purpose bare-metal execution, targets beyond the ELF profiles in §20.1, and shared library output beyond Linux x86-64 remain deferred. See §25 for the QEMU kernel example.
+- Generics require a separate design review. Closures, concurrency, effects, package management, advanced tooling, debugger variable and type information, and advanced optimization remain deferred. Self-hosting follows the exit criteria in §13.
 - `??`, raw ownership and uninitialized storage operations, and additional control-flow and pattern constructs require explicit decisions before implementation.
 
 ## 17. Unresolved design questions
@@ -764,3 +765,61 @@ test "unsigned mask and shift"(sample: u64) {
 ```
 
 Run the fifth generated input with `fang test property.fang --exact "unsigned mask and shift" --seed 9 --case 4`.
+
+## 21. V3 static libraries
+
+**Implemented for V3.** `fang build --emit=staticlib FILE` compiles one Fang source root and its imports into a regular GNU archive containing one ELF object and a symbol index. The default output is `lib<stem>.a` in the current directory, and `-o PATH` selects another destination. Use `--freestanding` to exclude hosted modules. AArch64 and RISC-V require `--freestanding` and use the existing targets and C ABI restrictions in §20.1.
+
+A library has no entry-point requirement and contains no Fang startup shim or test bodies. C ABI definitions retain their declared names and platform calling convention. Ordinary Fang functions, including public module functions, have internal linkage in the archive. This lets unrelated libraries use the same native helper names and keeps the compiler's native calling convention within each source root. C imports referenced by the emitted code remain ordinary unresolved symbols for the final link. The archive provides no automatic libc or memory-helper definitions. Use independently built C code or Fang `extern "C"` declarations to consume the exported definitions.
+
+The driver uses `llvm-ar` on PATH or the executable selected by `FANG_LLVM_AR`. The reference tool is LLVM 23.1.7. The archive uses deterministic metadata and stores the object itself for redistribution. With fixed inputs, target, flags, and toolchain, the bytes are independent of the output path and temporary directory. The compiler replaces the destination only after successful generation. A missing archiver reports `FNG0109` and exit status 3. A failing archiver reports `FNG0109` and exit status 1. [LLVM archiver options](https://llvm.org/docs/CommandGuide/llvm-ar.html)
+
+`--emit=staticlib` is mutually exclusive with `--emit=obj`, `--entry`, `--linker-script`, and `--link-object`. Supply archives explicitly to the final `fang build`, `fang run`, `fang test`, or C linker. V3 does not define binary module imports, native Fang ABI stability across compilation units, or shared library semantics.
+
+```fang
+extern "C" fn answer() -> i32 { return 42 }
+```
+
+Build `answer.fang` with `fang build --emit=staticlib answer.fang`. A second Fang source file can call it through the C ABI.
+
+```fang
+extern "C" fn answer() -> i32
+
+fn main() -> i32 {
+    unsafe { return answer() }
+}
+```
+
+Run `fang run caller.fang --link-object libanswer.a` to observe exit status 42. V3 acceptance requires deterministic, self-contained archives, symbol isolation between independent libraries, successful Fang and C consumers, clean failures that preserve outputs, and the existing conformance suites in both compiler profiles. Freestanding archive fixtures must link and execute on AArch64 and RISC-V with QEMU execution required.
+
+## 22. V4 standard library
+
+**Implemented for V4.** Hosted Linux x86-64 adds `std.io.eprint` and `std.io.eprintln`. They mirror the stdout functions on the stderr stream, including explicit write errors and the possibility of partial output before a failure.
+
+The portable `core.utf8` module provides `byte_at(text, index)` for checked byte access to a `str`, `scalar_count(text)` for counting Unicode scalar values, and `is_valid(bytes)` for checking arbitrary byte slices. An out-of-range byte index traps. Count operations use the existing guarantee that a `str` contains valid UTF-8. Validation rejects overlong encodings, surrogate values, truncated sequences, and encodings above U+10FFFF. [UTF-8 format](https://www.rfc-editor.org/rfc/rfc3629)
+
+`core.mem.resize(mut buffer, allocator, size)` replaces a buffer's storage on a size change. It preserves the prefix up to the lesser size and zero-fills newly accessible bytes. A failed allocation leaves the original buffer and allocator intact. A successful replacement releases the original allocation exactly once and retains the supplied allocator for the new allocation. An unchanged size leaves the buffer untouched. A zero-sized buffer has no allocation.
+
+Hosted `std.fs` owns a private Linux file descriptor in each move-only `File`. `open_read(path, mut scratch)` opens for reading and `create(path, mut scratch)` opens for writing and truncates an existing file. Paths are UTF-8, with up to 4095 bytes and no embedded NUL. The caller supplies scratch bytes for the terminating NUL. The functions may write scratch before returning an error. New files request mode 0600 subject to the process umask. Descriptors are close-on-exec.
+
+`read(mut file, mut output)` returns the number of bytes written to the slice. Zero means EOF or an empty request. `write_all(mut file, input)` writes the complete slice or reports an error after any bytes already written. Open, read, and write retry interrupted calls. Operating system errors carry the signed negative Linux error code. `close(move file)` consumes the descriptor and reports close errors without retrying. Automatic destruction attempts to close any remaining descriptor once. It cannot report an error. Neither close operation guarantees durable storage. [Linux open](https://man7.org/linux/man-pages/man2/open.2.html) · [Linux close](https://man7.org/linux/man-pages/man2/close.2.html)
+
+## 23. V5 developer tools
+
+**Implemented for V5.** `fang version` and `fang --version` print the compiler package version. With `--json`, they emit a single JSON object with `schema_version` and `version`.
+
+`fang test --summary=json` writes one JSON object to stdout after execution, with schema version 1 and numeric `passed`, `failed`, and `cases` fields. The first two count tests, and `cases` counts executed child processes, including ordinary tests and failing property cases. An empty unfiltered set produces zeros. Source errors, link errors, and selection errors retain the normal diagnostic path. This option suppresses test-child output and the human progress log. Failure diagnostics still go to stderr, using `--json` when requested. Test exit codes and replay options retain their existing behavior.
+
+`fang build -g` emits DWARF 4 function names and source line tables for optimized machine code. Functions and statement locations use their original source files, including imported modules. Optimized-out code can have no machine address. Debugger value locations and type information are deferred. The option works with executable, object, and library emission and uses LLVM metadata without changing Fang semantics. [LLVM source-level debugging](https://llvm.org/docs/SourceLevelDebugging.html)
+
+## 24. V6 shared libraries
+
+**Implemented for V6.** `fang build --emit=sharedlib FILE` produces a hosted Linux x86-64 ELF shared object, defaulting to `lib<stem>.so`. `-o PATH` selects another output. LLVM emits position-independent code. LLD rejects unresolved required symbols and text relocations. A failed link preserves the destination.
+
+The exported interface consists of C ABI definitions in the compiled Fang source and its imports. Native Fang functions are internal. Explicit native inputs supplied through `--link-object` may resolve foreign dependencies, but their definitions are not exported automatically. Fang supplies no startup shim and adds no libc. Consumers can link from C or load the library explicitly through the host dynamic loader. Fang's own executable commands retain static-link behavior.
+
+V6 uses the existing Linux x86-64 C ABI subset. Stable Fang-native binary interfaces, shared libraries on other targets, and versioned sonames require separate designs.
+
+## 25. Fang kernel example
+
+The [kernel example](examples/kernel/README.md) uses the existing freestanding x86-64 object and explicit static link profile. A Multiboot assembly entry installs a stack and page tables, enters x86-64 mode, and calls Fang. The Fang code implements the serial driver and interactive shell. QEMU runs it with no disk or network devices attached. This example verifies the documented QEMU configuration and does not establish general bare-metal target support.

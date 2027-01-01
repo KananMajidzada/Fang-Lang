@@ -1,0 +1,46 @@
+pub fn byte_at(text: str, index: usize) -> u8 { return __fang_str_byte(text, index) }
+
+pub fn scalar_count(text: str) -> usize {
+    var index: usize = 0
+    var count: usize = 0
+    while index < len(text) {
+        if byte_at(text, index) & 192 != 128 { count += 1 }
+        index += 1
+    }
+    return count
+}
+
+pub fn is_valid(bytes: [u8]) -> bool {
+    var index: usize = 0
+    while index < len(bytes) {
+        let lead = bytes[index]
+        index += 1
+        if lead < 128 { continue }
+        var extra: usize = 0
+        var first_min: u8 = 128
+        var first_max: u8 = 191
+        if lead >= 194 && lead <= 223 {
+            extra = 1
+        } else if lead >= 224 && lead <= 239 {
+            extra = 2
+            if lead == 224 { first_min = 160 }
+            if lead == 237 { first_max = 159 }
+        } else if lead >= 240 && lead <= 244 {
+            extra = 3
+            if lead == 240 { first_min = 144 }
+            if lead == 244 { first_max = 143 }
+        } else {
+            return false
+        }
+        if extra > len(bytes) - index { return false }
+        if bytes[index] < first_min || bytes[index] > first_max { return false }
+        index += 1
+        extra -= 1
+        while extra != 0 {
+            if bytes[index] & 192 != 128 { return false }
+            index += 1
+            extra -= 1
+        }
+    }
+    return true
+}
