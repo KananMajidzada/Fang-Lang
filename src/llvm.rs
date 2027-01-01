@@ -876,7 +876,7 @@ fn lower_bitwise(ir: &mut String, result: usize, op: BitwiseOp, left: Value, rig
     let right = LlvmOperand(right);
     let shift = matches!(op, BitwiseOp::ShiftLeft | BitwiseOp::ShiftRight);
     if shift {
-        // Unsigned comparison also rejects negative counts on signed operands.
+        // The unsigned bounds check catches negative counts too.
         let width = integer.bits();
         let _ = writeln!(
             ir,
@@ -926,7 +926,7 @@ fn lower_checked(ir: &mut String, index: usize, op: BinaryOp, lhs: Value, rhs: V
         let instruction = if op == BinaryOp::Divide { "div" } else { "rem" };
         let _ = writeln!(ir, "  %zero{index} = icmp eq {ty} {right}, 0");
         let bad = if integer.signed() {
-            // LLVM division and remainder both require the signed overflow check.
+            // Guard both sdiv and srem against the MIN, -1 operand pair.
             let minimum = integer.minimum();
             let _ = writeln!(
                 ir,
@@ -961,7 +961,7 @@ fn lower_integer_cast(
     let value = LlvmOperand(value);
     let min = to.minimum();
     let max = to.maximum();
-    // i128 can represent every supported signed and unsigned integer exactly.
+    // Both i64 and u64 fit in i128, so use it for the bounds check.
     let _ = writeln!(
         ir,
         "  %wide{index} = {extend} {from_ty} {value} to i128\n\
@@ -998,8 +998,8 @@ fn lower_float_cast(ir: &mut String, index: usize, value: Value, to: Type) -> bo
             let min = quantize(integer.minimum());
             let lower = quantize(integer.minimum() - 1);
             let upper = quantize(integer.maximum() + 1);
-            // Check the float before fptosi/fptoui can produce poison. If MIN-1
-            // rounds back to MIN there is no representable float in between.
+            // If MIN - 1 rounds to MIN, use oge to keep MIN in range.
+            // Check the bounds before fptosi or fptoui can produce poison.
             let lower_predicate = if lower == min { "oge" } else { "ogt" };
             let lower = lower.to_bits();
             let upper = upper.to_bits();
@@ -1030,7 +1030,7 @@ impl fmt::Display for LlvmOperand {
         match self.0 {
             Value::Integer { value, .. } => write!(f, "{value}"),
             Value::Float { bits, ty } => {
-                // LLVM spells float hexadecimal literals with double bits.
+                // LLVM uses f64 bit patterns for hex constants, even for f32.
                 let hex = match ty {
                     FloatType::F32 => (f32::from_bits(bits as u32) as f64).to_bits(),
                     FloatType::F64 => bits,
@@ -1054,7 +1054,6 @@ fn emit(
     pic: bool,
     profile: Target,
 ) -> Result<Vec<u8>, String> {
-    // LLVM's global target tables are initialized once before any target lookup.
     INIT.call_once(|| unsafe {
         ffi::LLVMInitializeX86TargetInfo();
         ffi::LLVMInitializeX86Target();
@@ -1074,8 +1073,7 @@ fn emit(
     });
     let mut error = null_mut();
     let mut target = null_mut();
-    // Each owner is dropped before the handle it depends on. LLVM's IR reader
-    // borrows the input buffer and the module borrows its context.
+    // Keep the input buffer alive for parsing and drop the module before its context.
     unsafe {
         status(
             ffi::LLVMGetTargetFromTriple(profile.triple.as_ptr(), &mut target, &mut error),
@@ -1182,7 +1180,7 @@ unsafe fn status(code: c_int, message: *mut c_char, action: &str) -> Result<(), 
     let detail = if message.is_null() {
         String::new()
     } else {
-        // LLVM status messages have their own allocator, including on success.
+        // LLVM can return a message on success. Free any message with LLVMDisposeMessage.
         let detail = unsafe { CStr::from_ptr(message) }
             .to_string_lossy()
             .into_owned();

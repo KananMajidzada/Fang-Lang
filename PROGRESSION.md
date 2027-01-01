@@ -9,7 +9,7 @@
 | Completed and verified | DONE — V0–V3 conformance, V4 library extensions, V5 tools, V6 shared linking, and headless QEMU boot and shell execution for the Fang kernel. Freestanding object and archive fixtures pass under QEMU on AArch64 and RISC-V. |
 | Partially verified | The QEMU kernel GUI launcher is present. Headless serial tests pass, and desktop window initialization remains unverified. |
 | Unimplemented features | TODO — Exclusive stored borrows, indirect holder producers, richer lifetime analysis, broader hosted platform support, and shared libraries on other targets. [Deferred features](SPEC.md#16-explicitly-deferred-features) |
-| Active tasks | The verified V3–V6 and kernel update is ready for GitHub publication. |
+| Active tasks | The source comment cleanup is ready to push on top of the published V3–V6 update. |
 | Blocked tasks | BLOCKED — The workspace cannot resolve `github.com`. It is also denied connections to Wayland and X11, so QEMU GTK initialization fails. |
 | Deferred work | DEFERRED — Exclusive stored borrows, multiple named origins, generics, hosted AArch64 and RISC-V, general bare-metal support, and self-hosting. |
 | Known bugs | No outstanding failure reproduced by the current acceptance checks. |
@@ -298,6 +298,13 @@ The v0 baseline binary used for this comparison had SHA-256 `d5c2a922ea8e64c2e66
 - DONE — Compared with the clean publishing clone at `fc870a4` and prepared a 53-file update on top of that commit. The update contains V3–V6, the current kernel and documentation, and the repository's existing license. The local checkout path is recorded in `target/github-update-path`.
 - DONE — From the prepared checkout, ran `cargo fmt --check`, `cargo check --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, and `cargo build --offline --locked` with and without `--release`. Both profiles passed 116 tests with AArch64 and RISC-V QEMU execution required. Both compiler builds passed the kernel QEMU smoke test. The staged diff passed `git diff --cached --check`.
 - BLOCKED — `git ls-remote` could not resolve `github.com` from this workspace. The update remains local and can be pushed from a terminal with authenticated GitHub access.
+
+## Session — 2027-01-01 — Source comments
+
+- DONE — Confirmed that the publishing checkout records `f3f10e7` on `origin/main` from a push. Shortened comments in the compiler and kernel and replaced the outdated description of stored-borrow holders.
+- DONE — Compared the 14 edited source files with `f3f10e7` after removing comment lines. The remaining lines matched byte for byte. The staged diff passed `git diff --cached --check`.
+- DONE — `cargo fmt --check`, `cargo clippy --offline --locked --all-targets -- -D warnings`, and both offline locked test profiles passed. Each profile ran 116 tests with cross-target QEMU execution required. The kernel formatter check and QEMU smoke test passed.
+- BLOCKED — The GitHub remote probe could not resolve `github.com` from this workspace. The checkout at `target/github-update-path` can be used from a terminal with GitHub access.
 
 ## Reproduce the current bootstrap
 

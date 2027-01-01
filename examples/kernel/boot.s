@@ -15,7 +15,7 @@ _boot:
     movl $stack_top, %esp
     lgdt gdt_pointer
 
-    # Enable PAE and x86-64 SSE state handling before entering long mode.
+    # Set PAE for long mode and enable SSE for the Fang code.
     movl %cr4, %eax
     orl $0x620, %eax
     movl %eax, %cr4

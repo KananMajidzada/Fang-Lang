@@ -161,7 +161,7 @@ impl<'source, 'ast> Lowerer<'source, 'ast> {
         }
         self.stored_fields.insert(root, fields);
 
-        // Reverse registration order releases these loans after structural destruction.
+        // Register release before the drop so the loans stay live during destruction.
         if self.current.is_some() {
             self.scopes
                 .last_mut()
@@ -281,7 +281,7 @@ impl<'source, 'ast> Lowerer<'source, 'ast> {
                 LoanLifetime::Returned,
             )?;
         }
-        // Materialize the result before cleanup and release its temporary owner.
+        // Keep the field loans live while finish_return runs cleanup.
         let result = self.finish_return(value);
         self.release_loans(checkpoint);
         result
@@ -335,8 +335,8 @@ impl<'source, 'ast> Lowerer<'source, 'ast> {
         }
         self.check_live(origin, span)?;
         self.require_matching_type(origin.ty, referent, span)?;
-        // While later fields are evaluated, an early exit treats this as an
-        // ordinary expression loan. It becomes a stored loan after the bind.
+        // Keep this an expression loan until binding. An early exit while evaluating
+        // another field can then release it with the other expression loans.
         self.borrow(origin, LoanKind::Shared, span)?;
         let place = origin.place.unwrap_or(Place::UnitAddress);
         let address = self.compute(storage_type, Operation::Address(place));

@@ -607,8 +607,7 @@ fn print_test_summary(passed: usize, failed: usize, cases: u64) {
 fn launch(child: &mut Command, json: bool) -> io::Result<ExitStatus> {
     use std::io::Write as _;
     if json {
-        // Keep compiler diagnostics on stderr even when foreign code writes to
-        // the child program's stderr.
+        // Send child stderr to stdout so compiler JSON stays on stderr.
         let output = child.stderr(Stdio::piped()).spawn()?.wait_with_output()?;
         io::stdout().write_all(&output.stderr)?;
         Ok(output.status)
@@ -808,7 +807,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn create(parent: &Path) -> Result<Self, Diagnostic> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        // Canonical paths also keep an LLD input path from being read as an option.
+        // Use an absolute path so LLD can't mistake it for an option.
         let parent = parent
             .canonicalize()
             .map_err(|error| io_error("open", parent, error))?;

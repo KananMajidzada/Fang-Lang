@@ -184,8 +184,7 @@ impl<'source> Types<'source> {
                 return Err(error);
             }
         }
-        // Stored borrows are a local-only type. Exclude indirect type occurrences
-        // before layout and signature validation.
+        // Reject nested holders before computing layouts or checking signatures.
         for item in &types.items {
             for ty in item.field_types() {
                 types.require_no_holder(ty, item.name)?;

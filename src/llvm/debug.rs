@@ -71,7 +71,7 @@ impl<'a> DebugInfo<'a> {
         let instructions = ir.split_off(start);
         for line in instructions.lines() {
             ir.push_str(line);
-            // The backend writes instructions indented, and labels at column zero.
+            // Labels start at column zero. Only instructions get a !dbg attachment.
             if line.starts_with("  ") {
                 let _ = write!(ir, ", !dbg !{id}");
             }

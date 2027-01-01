@@ -96,7 +96,7 @@ fn execute(input: [u8], length: usize) {
     } else if equals(input, length, "halt") {
         print("Halting.\n")
         unsafe {
-            // The QEMU launcher installs isa-debug-exit at this port.
+            // The launcher maps QEMU's exit device to port 0xf4.
             port_write(244, 16)
             kernel_halt()
         }

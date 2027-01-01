@@ -1,4 +1,4 @@
-// The subset of llvm-c used by this backend, matched to LLVM 23.1.7.
+// C API declarations for LLVM 23.1.7.
 #![allow(non_snake_case)]
 
 use std::ffi::{c_char, c_int, c_uint};

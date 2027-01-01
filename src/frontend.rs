@@ -37,7 +37,7 @@ pub fn compile<'source>(
     let program = parser::parse(source, modules)?;
     let mut types = Types::resolve(source, &program, architecture)?;
 
-    // Collect declarations before checking bodies so forward and recursive calls resolve alike.
+    // Collect signatures first so forward calls and recursion can resolve.
     let mut signatures = HashMap::new();
     let mut test_names = HashMap::new();
     let mut selected = Vec::new();
@@ -231,7 +231,7 @@ struct Signature<'ast> {
 #[derive(Clone, Copy)]
 struct Local {
     root: usize,
-    // A lexical access path can use the parent loans through this stack position.
+    // This path may use its parent's loans up to and including this index.
     authority: Option<usize>,
     declaration: Span,
     kind: BindingKind,
@@ -403,7 +403,7 @@ struct Lowerer<'source, 'signatures> {
     statement_span: Option<Span>,
     scopes: Vec<Scope<'source, 'signatures>>,
     in_cleanup: Option<CleanupContext<'source>>,
-    // A root can have an active loan even when its type is unit and has no storage.
+    // Track loans even for unit values, which have no storage.
     loans: Vec<Vec<Loan>>,
     loan_filter: Option<LoanFilter>,
     loan_roots: Vec<usize>,
@@ -414,7 +414,7 @@ struct Lowerer<'source, 'signatures> {
     owned_temporaries: Vec<OwnedTemporary>,
     temporary_flags: Vec<Slot>,
     blocks: Vec<PendingBlock>,
-    // None means there is no reachable continuation. Its source is still checked.
+    // None means there's no block to emit into. We still check unreachable source.
     current: Option<BlockId>,
     loops: Vec<LoopTargets>,
     next_temporary: usize,
@@ -922,7 +922,7 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
         return_type: Type,
     ) -> Result<(), Diagnostic> {
         let header = self.current.map(|entry| {
-            // Keep the condition distinct from any code preceding the loop.
+            // Back edges must skip the code before the loop.
             let header = self.new_block();
             self.terminate(entry, Terminator::Jump(header));
             header
@@ -998,7 +998,7 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
                     )?;
                     exit
                 } else {
-                    // A constant-true loop gets an exit only when a break can reach it.
+                    // A reachable break creates the exit for a `while true` loop.
                     targets.exit_moves = Some(
                         self.moves
                             .range(..targets.outer_roots)
@@ -1209,7 +1209,7 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
         Ok(stack.pop().expect("expression has a value").0)
     }
 
-    // Keep ordinary operand checking off the stack when lowering nested calls.
+    // Use the operand stack so long expressions don't exhaust the call stack.
     fn expression_step(
         &mut self,
         node: &'signatures ExprNode,
@@ -1970,8 +1970,8 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
     fn type_hints(&self, expression: &[ExprNode], expected: Option<Type>) -> Vec<TypeHint> {
         let mut hints = Vec::<TypeHint>::with_capacity(expression.len());
         let mut roots = Vec::new();
-        // First learn types from declarations and concrete operands without
-        // evaluating any subexpression. Then propagate those types to literals.
+        // Read types from declarations and typed operands, then use them for literals.
+        // Leave evaluation to the lowering pass.
         for (index, node) in expression.iter().enumerate() {
             let mut inputs = [None, None];
             let ty = match node.kind {
@@ -2692,7 +2692,7 @@ impl<'source, 'signatures> Lowerer<'source, 'signatures> {
             ty,
             operation,
         });
-        // On a dead path the temporary only carries a type for diagnostics.
+        // In unreachable code we only need the type for diagnostics.
         Value::Temporary { index, ty }
     }
 

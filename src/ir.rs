@@ -454,7 +454,7 @@ pub enum Instruction {
     },
     Call {
         callee: FunctionId,
-        // Argument storage in parameter order. Unit carries no storage.
+        // Arguments are in parameter order. Unit has no storage.
         arguments: Vec<Place>,
         result: Option<usize>,
     },
@@ -480,8 +480,8 @@ pub struct BasicBlock {
     pub terminator_span: Option<Span>,
 }
 
-/// Block zero is the entry. Slots belong to the function, and temporaries
-/// are written once. A failed checked operation traps before execution continues.
+/// Block 0 is the entry. Slots are local to the function and each temporary
+/// is assigned once. Checked operations trap on failure.
 #[derive(Debug)]
 pub struct FunctionIr<'source> {
     pub name: &'source str,

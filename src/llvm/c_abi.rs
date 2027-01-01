@@ -143,7 +143,7 @@ impl Signature {
                         .filter(|c| c.class == Class::Sse)
                         .count() as u8;
                     let words = count as u8 - floats;
-                    // Either the whole argument fits or the stack receives it.
+                    // If either register class runs out, pass the whole argument on the stack.
                     if floats > sse || words > integer {
                         Passing::Memory(ty)
                     } else {
@@ -467,8 +467,7 @@ fn offset_named(ir: &mut String, slot: &str, part: usize, name: &str) -> String 
 }
 
 fn load_chunk(ir: &mut String, name: &str, chunk: Chunk, pointer: &str) -> String {
-    // An aggregate store can leave padding undefined. Only actual field bits
-    // have source meaning, so stabilize the coerce value at the ABI boundary.
+    // Freeze the chunk because the aggregate store can leave padding undefined.
     let _ = writeln!(
         ir,
         "  {name}_raw = load {chunk}, ptr {pointer}, align 8\n  {name} = freeze {chunk} {name}_raw"

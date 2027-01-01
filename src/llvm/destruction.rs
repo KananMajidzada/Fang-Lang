@@ -103,7 +103,7 @@ fn drop_fields(
 ) {
     for (index, &ty) in fields.iter().enumerate().rev() {
         if needs_drop(program, ty) {
-            // Include the payload name so fields from different variants have distinct SSA names.
+            // Use the payload name to keep SSA names from clashing across variants.
             let field = format!("{base}.field{index}");
             let _ = writeln!(
                 ir,

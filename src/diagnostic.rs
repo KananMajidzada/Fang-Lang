@@ -17,8 +17,7 @@ impl Span {
     }
 }
 
-// Recursive parsing and checking carry errors through many frames. Keep the
-// diagnostic payload off those stacks and allocate it only when reporting a failure.
+// Box errors to keep recursive parser and checker frames small.
 #[derive(Debug)]
 pub struct Diagnostic(Box<DiagnosticData>);
 

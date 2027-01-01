@@ -48,7 +48,7 @@ retq
 }
 
 pub(super) fn test_startup(assembly: &mut String, count: usize) {
-    // The driver passes the discovery index and the test's generated input.
+    // argv[1] is the test index and argv[2] is the sample.
     let _ = write!(
         assembly,
         "cmpq $3, (%rsp)
