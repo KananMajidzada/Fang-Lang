@@ -1,0 +1,19 @@
+pub enum OutputError {
+    WriteFailed(i64)
+}
+
+pub fn print(text: str) -> () ! OutputError {
+    let size = len(text)
+    var offset: usize = 0
+    while offset < size {
+        let written = __fang_stdout(text, offset)
+        if written <= 0 { return err(OutputError.WriteFailed(written)) }
+        offset += written as usize
+    }
+    return ok(())
+}
+
+pub fn println(text: str) -> () ! OutputError {
+    print(text)?
+    return print("\n")
+}

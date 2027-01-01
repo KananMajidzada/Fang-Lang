@@ -1,0 +1,23 @@
+pub copy struct Timestamp {
+    private seconds: u64
+    private nanoseconds: u32
+}
+
+pub enum ClockError {
+    ReadFailed(i64)
+    InvalidReading
+}
+
+pub fn monotonic() -> Timestamp ! ClockError {
+    var reading: [i64, 2] = [0, 0]
+    var status: i64 = 0
+    unsafe { status = __fang_monotonic(mut reading) }
+    if status != 0 { return err(ClockError.ReadFailed(status)) }
+    if reading[0] < 0 || reading[1] < 0 || reading[1] >= 1000000000 {
+        return err(ClockError.InvalidReading)
+    }
+    return ok(Timestamp.{ seconds: reading[0] as u64, nanoseconds: reading[1] as u32 })
+}
+
+pub fn seconds(value: Timestamp) -> u64 { return value.seconds }
+pub fn nanoseconds(value: Timestamp) -> u32 { return value.nanoseconds }

@@ -1,0 +1,43 @@
+pub enum RangeError {
+    OutOfBounds
+}
+
+fn fits(bytes: [u8], offset: usize) -> bool {
+    let length = len(bytes)
+    return offset <= length && length - offset >= 4
+}
+
+fn reverse(value: u32) -> u32 {
+    let low = value & 255
+    let mid_low = value >> 8 & 255
+    let mid_high = value >> 16 & 255
+    let high = value >> 24
+    return low << 24 | mid_low << 16 | mid_high << 8 | high
+}
+
+pub fn read_u32_le(bytes: [u8], offset: usize) -> u32 ! RangeError {
+    if !fits(bytes, offset) { return err(RangeError.OutOfBounds) }
+    let low = bytes[offset] as u32
+    let mid_low = bytes[offset + 1] as u32
+    let mid_high = bytes[offset + 2] as u32
+    let high = bytes[offset + 3] as u32
+    return ok(low | mid_low << 8 | mid_high << 16 | high << 24)
+}
+
+pub fn read_u32_be(bytes: [u8], offset: usize) -> u32 ! RangeError {
+    let value = read_u32_le(bytes, offset)?
+    return ok(reverse(value))
+}
+
+pub fn write_u32_le(mut bytes: [u8], offset: usize, value: u32) -> () ! RangeError {
+    if !fits(bytes, offset) { return err(RangeError.OutOfBounds) }
+    bytes[offset] = (value & 255) as u8
+    bytes[offset + 1] = (value >> 8 & 255) as u8
+    bytes[offset + 2] = (value >> 16 & 255) as u8
+    bytes[offset + 3] = (value >> 24) as u8
+    return ok(())
+}
+
+pub fn write_u32_be(mut bytes: [u8], offset: usize, value: u32) -> () ! RangeError {
+    return write_u32_le(mut bytes, offset, reverse(value))
+}

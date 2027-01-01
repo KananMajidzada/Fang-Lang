@@ -1,0 +1,46 @@
+use core.mem
+use std.alloc
+use std.io
+
+fn round_trip(byte: u8) -> u8 ! mem.BufferError {
+    let allocator = alloc.system_allocator()
+    var buffer = mem.new(allocator, 4)?
+    mem.set(mut buffer, 2, byte)?
+    return mem.get(buffer, 2)
+}
+
+fn read_past_end() -> u8 ! mem.BufferError {
+    let allocator = alloc.system_allocator()
+    let buffer = mem.new(allocator, 4)?
+    return mem.get(buffer, mem.length(buffer))
+}
+
+fn main() -> i32 {
+    match round_trip(42) {
+        ok(byte) => { if byte != 42 { return 1 } }
+        err(_) => { return 1 }
+    }
+    return match io.println("Wrote and read back byte 42.") {
+        ok(_) => 0
+        err(_) => 2
+    }
+}
+
+test "reads back the written byte" {
+    match round_trip(42) {
+        ok(byte) => { assert byte == 42 }
+        err(_) => { assert false }
+    }
+}
+
+test "reading at the buffer length is out of bounds" {
+    match read_past_end() {
+        ok(_) => { assert false }
+        err(error) => {
+            match error {
+                OutOfBounds => {}
+                _ => { assert false }
+            }
+        }
+    }
+}

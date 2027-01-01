@@ -1,0 +1,17 @@
+use core.mem
+
+unsafe fn map(size: usize, alignment: usize) -> * mut u8 {
+    unsafe {
+        if alignment == 0 { return null }
+        if 4096 % alignment != 0 { return null }
+        return __fang_map(size)
+    }
+}
+
+unsafe fn unmap(storage: * mut u8, size: usize, alignment: usize) {
+    unsafe { let status = __fang_unmap(storage, size) }
+}
+
+pub fn system_allocator() -> mem.Allocator {
+    unsafe { return mem.from_callbacks(map, unmap) }
+}
